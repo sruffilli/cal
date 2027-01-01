@@ -1,8 +1,8 @@
 {
   "name": "Cal",
   "short_name": "Cal",
-  "description": "Diario alimentare locale e veloce",
-  "lang": "it",
+  "description": "Fast local-first calorie and macro tracker",
+  "lang": "en",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

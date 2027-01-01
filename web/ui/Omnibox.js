@@ -1,18 +1,20 @@
 // Omnibox view inside bottom sheet.
-// 0ms local search, quick-add parser (+450 35p), crudo/cotto guardrail,
-// idle 3-way segmented filter (Tutti | Pasti | I tuoi) + quiet +kcal chip,
-// mixed Frequenti (frecency + default_slot templates AND personal foods),
+// 0ms local search, quick-add parser (+450 35p), dry/cooked guardrail,
+// idle 3-way segmented filter (All | Meals | Yours) + quiet +kcal chip,
+// mixed Frequent (frecency + default_slot templates AND personal foods),
 // hairline rows with a single 44x44 tonal '+' button per row.
 
 import { html, useState, useEffect, useRef, useMemo } from '../vendor/preact.mjs';
-import { MEAL_SLOTS, computeMacrosForGrams, formatUnitLabel, round0 } from '/core/schema.js';
+import { MEAL_SLOTS, SLOT_ALIASES, computeMacrosForGrams, formatUnitLabel, normalizeSlot, round0 } from '/core/schema.js';
 import { parseOmniboxInput, resolveGrams } from '/core/parser.js';
 import { searchFoods, checkCookedGuardrail } from '/core/search.js';
-import { SLOT_LABELS, formatFoodDisplayName } from './Oggi.js';
+import { DEFAULT_LOCALE, formatItemCount, t } from '../i18n/index.js';
+import { formatFoodDisplayName, slotLabel } from './Oggi.js';
 import { IconAlert, IconBarcode, IconBolt, IconChevronRight, IconPlus, IconSearch } from './icons.js';
 
-const NATURAL_IT_SORT = (a, b) =>
-  String(a || '').localeCompare(String(b || ''), 'it', { numeric: true, sensitivity: 'base' });
+function naturalSort(a, b, locale) {
+  return String(a || '').localeCompare(String(b || ''), locale, { numeric: true, sensitivity: 'base' });
+}
 
 function defaultGramsForFood(food, parsed) {
   if (parsed && parsed.mode === 'search' && parsed.amount != null) {
@@ -46,6 +48,14 @@ function buildTemplateStats(allEntries = []) {
   return stats;
 }
 
+function inferQuickAddSlot(query, fallbackSlot) {
+  const tokens = String(query || '').toLowerCase().split(/\s+/);
+  for (const tok of tokens) {
+    if (Object.hasOwn(SLOT_ALIASES, tok)) return SLOT_ALIASES[tok];
+  }
+  return fallbackSlot;
+}
+
 export function Omnibox({
   slot,
   onSlotChange,
@@ -55,6 +65,7 @@ export function Omnibox({
   baseFoods,
   templates,
   allEntries = [],
+  locale = DEFAULT_LOCALE,
   onLogFood,
   onLogQuickAdd,
   onLogTemplate,
@@ -83,23 +94,24 @@ export function Omnibox({
 
   useEffect(() => {
     if (!autoFocus) return undefined;
-    const t = setTimeout(() => inputRef.current?.focus(), 60);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => inputRef.current?.focus(), 60);
+    return () => clearTimeout(timer);
   }, [autoFocus]);
 
   const parsed = useMemo(() => parseOmniboxInput(query), [query]);
   const isIdle = query.trim() === '';
   const searchQ = parsed.mode === 'search' ? parsed.query : '';
+  const fatAbbr = t(locale, 'settings.macro_f');
 
   const templateStats = useMemo(() => buildTemplateStats(allEntries), [allEntries]);
 
   const sortedTemplates = useMemo(
     () =>
       templates
-        .filter((t) => t && !t.deleted_at)
+        .filter((tpl) => tpl && !tpl.deleted_at)
         .slice()
-        .sort((a, b) => NATURAL_IT_SORT(a.name, b.name)),
-    [templates]
+        .sort((a, b) => naturalSort(a.name, b.name, locale)),
+    [templates, locale]
   );
 
   const sortedPersonal = useMemo(
@@ -110,23 +122,23 @@ export function Omnibox({
         .sort((a, b) => {
           const diff = (b.use_count || 0) - (a.use_count || 0);
           if (diff !== 0) return diff;
-          return NATURAL_IT_SORT(a.name, b.name);
+          return naturalSort(a.name, b.name, locale);
         }),
-    [personalFoods]
+    [personalFoods, locale]
   );
 
   const frequentItems = useMemo(() => {
-    const scoredTpls = sortedTemplates.map((t) => {
-      const st = templateStats.get(t.id);
-      const slotBoost = t.default_slot === slot ? 1000 : 0;
+    const scoredTpls = sortedTemplates.map((tpl) => {
+      const st = templateStats.get(tpl.id);
+      const slotBoost = normalizeSlot(tpl.default_slot) === slot ? 1000 : 0;
       const frecScore = st ? st.count * 25 : 0;
       const recency = st?.lastAt || 0;
-      return { kind: 'template', item: t, score: slotBoost + frecScore, recency };
+      return { kind: 'template', item: tpl, score: slotBoost + frecScore, recency };
     });
     scoredTpls.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       if (b.recency !== a.recency) return b.recency - a.recency;
-      return NATURAL_IT_SORT(a.item.name, b.item.name);
+      return naturalSort(a.item.name, b.item.name, locale);
     });
 
     const scoredFoods = sortedPersonal.map((f) => ({
@@ -138,17 +150,15 @@ export function Omnibox({
     scoredFoods.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       if (b.recency !== a.recency) return b.recency - a.recency;
-      return NATURAL_IT_SORT(a.item.name, b.item.name);
+      return naturalSort(a.item.name, b.item.name, locale);
     });
 
-    // Guarantee both templates and personal foods appear in Frequenti when both exist
     const picked = [];
     const maxTpl = scoredFoods.length > 0 ? 3 : 5;
     const maxFood = scoredTpls.length > 0 ? 2 : 5;
     picked.push(...scoredTpls.slice(0, maxTpl));
     picked.push(...scoredFoods.slice(0, maxFood));
 
-    // Fill remaining up to 5 if one side had fewer entries
     if (picked.length < 5) {
       const seen = new Set(picked.map((x) => `${x.kind}:${x.item.id}`));
       for (const extra of [...scoredTpls, ...scoredFoods]) {
@@ -161,7 +171,7 @@ export function Omnibox({
       }
     }
     return picked;
-  }, [sortedTemplates, sortedPersonal, templateStats, slot]);
+  }, [sortedTemplates, sortedPersonal, templateStats, slot, locale]);
 
   const freqTplIds = useMemo(
     () => new Set(frequentItems.filter((x) => x.kind === 'template').map((x) => x.item.id)),
@@ -172,7 +182,7 @@ export function Omnibox({
     [frequentItems]
   );
   const previewTemplates = useMemo(() => {
-    const rest = sortedTemplates.filter((t) => !freqTplIds.has(t.id));
+    const rest = sortedTemplates.filter((tpl) => !freqTplIds.has(tpl.id));
     return (rest.length > 0 ? rest : sortedTemplates).slice(0, 4);
   }, [sortedTemplates, freqTplIds]);
   const previewPersonal = useMemo(() => {
@@ -193,8 +203,9 @@ export function Omnibox({
       templatesLimit: 5,
       personalLimit: 8,
       baseLimit: 8,
+      locale,
     });
-  }, [isIdle, parsed, searchQ, personalFoods, baseFoods, templates]);
+  }, [isIdle, parsed, searchQ, personalFoods, baseFoods, templates, locale]);
 
   function openAdjuster(food) {
     if (expandedId === food.id) {
@@ -239,21 +250,21 @@ export function Omnibox({
       setOffState({
         loading: false,
         results: [],
-        error: `Troppi tentativi su OFF. Riprova tra ${res.retryAfterS || 60}s.`,
+        error: t(locale, 'omnibox.off_rate_limited', { seconds: res.retryAfterS || 60 }),
         searchedFor: q,
       });
     } else if (res.authExpired) {
       setOffState({
         loading: false,
         results: [],
-        error: 'Sessione scaduta: usa i risultati locali o crea da etichetta.',
+        error: t(locale, 'omnibox.off_auth_expired'),
         searchedFor: q,
       });
     } else {
       setOffState({
         loading: false,
         results: [],
-        error: 'Open Food Facts non raggiungibile ora.',
+        error: t(locale, 'omnibox.off_error'),
         searchedFor: q,
       });
     }
@@ -294,7 +305,7 @@ export function Omnibox({
           <button
             class="quick-add-hit"
             onClick=${() => handleQuickCommit(food)}
-            aria-label="Aggiungi ${food.name}"
+            aria-label=${t(locale, 'omnibox.add_item_aria', { name: food.name })}
             data-testid="add-food-${food.id}"
           >
             <span class="quick-add-dot">${IconPlus(16)}</span>
@@ -304,16 +315,19 @@ export function Omnibox({
         ${guardrail
           ? html`
               <div class="guardrail-pill" data-testid="cooked-guardrail">
-                <span class="guardrail-text">${IconAlert(14)}<span>${guardrail.message}</span></span>
+                <span class="guardrail-text">
+                  ${IconAlert(14)}
+                  <span>${t(locale, `guardrail.${guardrail.code}`, { grams: guardrail.grams, suggestedGrams: guardrail.suggestedGrams })}</span>
+                </span>
                 <button
                   class="btn sm"
                   onClick=${() => {
                     setExpandedId(food.id);
                     setCustomGrams(String(guardrail.suggestedGrams));
-                    setCustomUnitLabel('peso a crudo');
+                    setCustomUnitLabel(t(locale, 'omnibox.raw_weight_label'));
                   }}
                 >
-                  Usa ${guardrail.suggestedGrams}g
+                  ${t(locale, 'guardrail.use_suggested', { grams: guardrail.suggestedGrams })}
                 </button>
               </div>
             `
@@ -365,23 +379,23 @@ export function Omnibox({
                     onKeyDown=${(e) => {
                       if (e.key === 'Enter') handleAdjustedCommit(food);
                     }}
-                    aria-label="Grammi"
+                    aria-label=${t(locale, 'omnibox.grams_aria')}
                   />
                   <span class="muted-note num" style="min-width:0;flex:1">
-                    ${round0(preview.kcal)} kcal · P ${round0(preview.protein)} · C ${round0(preview.carbs)} · G ${round0(preview.fat)}
+                    ${round0(preview.kcal)} kcal · P ${round0(preview.protein)} · C ${round0(preview.carbs)} · ${fatAbbr} ${round0(preview.fat)}
                   </span>
                   <button
                     class="btn sm primary"
                     onClick=${() => handleAdjustedCommit(food)}
                   >
-                    Aggiungi
+                    ${t(locale, 'common.add')}
                   </button>
                 </div>
                 ${food.source === 'off' || food.barcode
                   ? html`
                       <div>
                         <button class="link-btn" onClick=${() => onOpenLabelForm(food)}>
-                          Correggi etichetta
+                          ${t(locale, 'omnibox.fix_label')}
                         </button>
                       </div>
                     `
@@ -393,15 +407,15 @@ export function Omnibox({
     `;
   }
 
-  function renderTemplateRow(t, keyPrefix = '') {
-    const items = Array.isArray(t.items) ? t.items : [];
+  function renderTemplateRow(tpl, keyPrefix = '') {
+    const items = Array.isArray(tpl.items) ? tpl.items : [];
     const totalKcal = round0(items.reduce((s, i) => s + (i.kcal || 0), 0));
     const totalP = round0(items.reduce((s, i) => s + (i.protein || 0), 0));
-    const rowKey = `${keyPrefix}${t.id}`;
+    const rowKey = `${keyPrefix}${tpl.id}`;
     const isExpanded = expandedTplId === rowKey;
 
     return html`
-      <div class="result-item" key=${rowKey} data-testid="template-row-${t.id}">
+      <div class="result-item" key=${rowKey} data-testid="template-row-${tpl.id}">
         <div class="result-top">
           <div
             class="result-info"
@@ -418,16 +432,16 @@ export function Omnibox({
                 setExpandedId(null);
               })}
           >
-            <div class="result-name">${t.name}</div>
+            <div class="result-name">${tpl.name}</div>
             <div class="result-meta num">
-              ${`${items.length} ${items.length === 1 ? 'voce' : 'voci'} · ${totalKcal} kcal · P ${totalP}g`}
+              ${`${formatItemCount(items.length, locale)} · ${totalKcal} kcal · P ${totalP}g`}
             </div>
           </div>
           <button
             class="quick-add-hit"
-            onClick=${() => onLogTemplate(t, 1, slot)}
-            aria-label="Aggiungi ${t.name}"
-            data-testid="add-template-${t.id}"
+            onClick=${() => onLogTemplate(tpl, 1, slot)}
+            aria-label=${t(locale, 'omnibox.add_item_aria', { name: tpl.name })}
+            data-testid="add-template-${tpl.id}"
           >
             <span class="quick-add-dot">${IconPlus(16)}</span>
           </button>
@@ -446,13 +460,13 @@ export function Omnibox({
                   )}
                 </div>
                 <div class="tpl-scale-row">
-                  <button class="btn sm" onClick=${() => { onLogTemplate(t, 0.5, slot); setExpandedTplId(null); }}>
+                  <button class="btn sm" onClick=${() => { onLogTemplate(tpl, 0.5, slot); setExpandedTplId(null); }}>
                     ½×
                   </button>
-                  <button class="btn sm primary" onClick=${() => { onLogTemplate(t, 1, slot); setExpandedTplId(null); }}>
+                  <button class="btn sm primary" onClick=${() => { onLogTemplate(tpl, 1, slot); setExpandedTplId(null); }}>
                     1×
                   </button>
-                  <button class="btn sm" onClick=${() => { onLogTemplate(t, 2, slot); setExpandedTplId(null); }}>
+                  <button class="btn sm" onClick=${() => { onLogTemplate(tpl, 2, slot); setExpandedTplId(null); }}>
                     2×
                   </button>
                 </div>
@@ -466,7 +480,7 @@ export function Omnibox({
   return html`
     <div class="sheet-body flush" data-testid="omnibox-view">
       <div class="omnibox-top-controls">
-        <div class="segmented slot-segmented" role="radiogroup" aria-label="Pasto di destinazione">
+        <div class="segmented slot-segmented" role="radiogroup" aria-label=${t(locale, 'omnibox.slot_group_aria')}>
           ${MEAL_SLOTS.map(
             (s) => html`
               <button
@@ -478,7 +492,7 @@ export function Omnibox({
                 onClick=${() => onSlotChange(s)}
               >
                 <span class="seg-slot-dot"></span>
-                <span>${SLOT_LABELS[s]}</span>
+                <span>${slotLabel(locale, s)}</span>
               </button>
             `
           )}
@@ -490,7 +504,7 @@ export function Omnibox({
             ref=${inputRef}
             class="input"
             type="text"
-            placeholder='Es. "120 pasta" o "+450 35p"'
+            placeholder=${t(locale, 'omnibox.search_placeholder')}
             value=${query}
             onInput=${(e) => {
               setQuery(e.target.value);
@@ -499,7 +513,7 @@ export function Omnibox({
             enterkeyhint="search"
             data-testid="omnibox-input"
           />
-          <button class="icon-btn" onClick=${() => onOpenScanner('')} aria-label="Scanner">
+          <button class="icon-btn" onClick=${() => onOpenScanner('')} aria-label=${t(locale, 'omnibox.scanner_aria')}>
             ${IconBarcode(18)}
           </button>
         </div>
@@ -507,14 +521,14 @@ export function Omnibox({
         ${isIdle
           ? html`
               <div class="omnibox-filter-row">
-                <div class="segmented" role="tablist" aria-label="Filtro elenco">
+                <div class="segmented" role="tablist" aria-label=${t(locale, 'omnibox.filter_aria')}>
                   <button
                     role="tab"
                     aria-selected=${tab === 'all'}
                     class="seg-btn ${tab === 'all' ? 'active' : ''}"
                     onClick=${() => setTab('all')}
                   >
-                    Tutti
+                    ${t(locale, 'omnibox.tab_all')}
                   </button>
                   <button
                     role="tab"
@@ -522,7 +536,7 @@ export function Omnibox({
                     class="seg-btn ${tab === 'templates' ? 'active' : ''}"
                     onClick=${() => setTab('templates')}
                   >
-                    Pasti
+                    ${t(locale, 'omnibox.tab_templates')}
                   </button>
                   <button
                     role="tab"
@@ -530,7 +544,7 @@ export function Omnibox({
                     class="seg-btn ${tab === 'personal' ? 'active' : ''}"
                     onClick=${() => setTab('personal')}
                   >
-                    I tuoi
+                    ${t(locale, 'omnibox.tab_personal')}
                   </button>
                 </div>
                 <button
@@ -542,7 +556,7 @@ export function Omnibox({
                   }}
                 >
                   ${IconBolt(14)}
-                  <span>+ kcal</span>
+                  <span>${t(locale, 'omnibox.quick_add_chip')}</span>
                 </button>
               </div>
             `
@@ -554,17 +568,16 @@ export function Omnibox({
             <div class="result-item highlight" data-testid="quick-add-card">
               <div class="result-top">
                 <div class="result-info">
-                  <div class="result-name">${parsed.label || 'Aggiunta rapida'}</div>
+                  <div class="result-name">${parsed.label || t(locale, 'omnibox.quick_add_fallback')}</div>
                   <div class="result-meta num">
-                    ${round0(parsed.kcal)} kcal · P ${round0(parsed.protein || 0)}g · C ${round0(parsed.carbs || 0)}g · G ${round0(parsed.fat || 0)}g
+                    ${round0(parsed.kcal)} kcal · P ${round0(parsed.protein || 0)}g · C ${round0(parsed.carbs || 0)}g · ${fatAbbr} ${round0(parsed.fat || 0)}g
                   </div>
                 </div>
                 <button
                   class="quick-add-hit"
-                  aria-label="Aggiungi rapido"
+                  aria-label=${t(locale, 'omnibox.quick_add_aria')}
                   onClick=${() => {
-                    const lower = query.toLowerCase();
-                    const inferredSlot = MEAL_SLOTS.find((ms) => new RegExp(`\\b${ms}\\b`).test(lower)) || parsed.slot || slot;
+                    const inferredSlot = inferQuickAddSlot(query, parsed.slot || slot);
                     onLogQuickAdd(parsed, inferredSlot);
                     setQuery('');
                   }}
@@ -583,10 +596,10 @@ export function Omnibox({
               <div class="result-top">
                 <div class="result-info">
                   <div class="result-name num">EAN ${parsed.ean}</div>
-                  <div class="result-meta">Cerca nei tuoi alimenti o su Open Food Facts</div>
+                  <div class="result-meta">${t(locale, 'omnibox.barcode_hint')}</div>
                 </div>
                 <button class="btn sm primary" onClick=${() => onOpenScanner(parsed.ean)}>
-                  Cerca
+                  ${t(locale, 'common.search')}
                 </button>
               </div>
             </div>
@@ -599,7 +612,7 @@ export function Omnibox({
               ? html`
                   <div class="section-kicker" data-testid="section-frequenti">
                     <span class="kicker-dot amber"></span>
-                    <span>Frequenti</span>
+                    <span>${t(locale, 'omnibox.section_frequent')}</span>
                   </div>
                   <div data-testid="frequenti-list">
                     ${frequentItems.map((entry) =>
@@ -615,10 +628,10 @@ export function Omnibox({
               ? html`
                   <div class="section-kicker">
                     <span class="kicker-dot indigo"></span>
-                    <span>Pasti salvati</span>
+                    <span>${t(locale, 'omnibox.section_templates')}</span>
                   </div>
                   <div data-testid="idle-templates-list">
-                    ${previewTemplates.map((t) => renderTemplateRow(t, 'tpl:'))}
+                    ${previewTemplates.map((tpl) => renderTemplateRow(tpl, 'tpl:'))}
                   </div>
                   ${sortedTemplates.length > previewTemplates.length
                     ? html`
@@ -627,7 +640,7 @@ export function Omnibox({
                           onClick=${() => setTab('templates')}
                           data-testid="see-all-templates"
                         >
-                          <span>Vedi tutti (${sortedTemplates.length})</span>
+                          <span>${t(locale, 'omnibox.see_all', { count: sortedTemplates.length })}</span>
                           ${IconChevronRight(15)}
                         </button>
                       `
@@ -639,7 +652,7 @@ export function Omnibox({
               ? html`
                   <div class="section-kicker">
                     <span class="kicker-dot teal"></span>
-                    <span>I tuoi</span>
+                    <span>${t(locale, 'omnibox.section_personal')}</span>
                   </div>
                   <div data-testid="idle-personal-list">
                     ${previewPersonal.map((f) => renderFoodRow(f, 'p:'))}
@@ -651,7 +664,7 @@ export function Omnibox({
                           onClick=${() => setTab('personal')}
                           data-testid="see-all-personal"
                         >
-                          <span>Vedi tutti (${sortedPersonal.length})</span>
+                          <span>${t(locale, 'omnibox.see_all', { count: sortedPersonal.length })}</span>
                           ${IconChevronRight(15)}
                         </button>
                       `
@@ -665,11 +678,11 @@ export function Omnibox({
         ? html`
             <div class="section-kicker">
               <span class="kicker-dot indigo"></span>
-              <span>Pasti salvati (${sortedTemplates.length})</span>
+              <span>${t(locale, 'omnibox.section_templates')} (${sortedTemplates.length})</span>
             </div>
             ${sortedTemplates.length === 0
-              ? html`<div class="empty-state">Nessun pasto salvato.</div>`
-              : sortedTemplates.map((t) => renderTemplateRow(t, 'all-tpl:'))}
+              ? html`<div class="empty-state">${t(locale, 'omnibox.empty_templates')}</div>`
+              : sortedTemplates.map((tpl) => renderTemplateRow(tpl, 'all-tpl:'))}
           `
         : null}
 
@@ -677,10 +690,10 @@ export function Omnibox({
         ? html`
             <div class="section-kicker">
               <span class="kicker-dot teal"></span>
-              <span>I tuoi (${sortedPersonal.length})</span>
+              <span>${t(locale, 'omnibox.section_personal')} (${sortedPersonal.length})</span>
             </div>
             ${sortedPersonal.length === 0
-              ? html`<div class="empty-state">Nessun alimento personale ancora.</div>`
+              ? html`<div class="empty-state">${t(locale, 'omnibox.empty_personal')}</div>`
               : sortedPersonal.map((f) => renderFoodRow(f, 'all-p:'))}
           `
         : null}
@@ -689,9 +702,9 @@ export function Omnibox({
         ? html`
             <div class="section-kicker">
               <span class="kicker-dot indigo"></span>
-              <span>Pasti salvati</span>
+              <span>${t(locale, 'omnibox.section_templates')}</span>
             </div>
-            ${local.templates.map((t) => renderTemplateRow(t, 's-tpl:'))}
+            ${local.templates.map((tpl) => renderTemplateRow(tpl, 's-tpl:'))}
           `
         : null}
 
@@ -699,7 +712,7 @@ export function Omnibox({
         ? html`
             <div class="section-kicker">
               <span class="kicker-dot teal"></span>
-              <span>I tuoi</span>
+              <span>${t(locale, 'omnibox.section_personal')}</span>
             </div>
             ${local.personal.map((f) => renderFoodRow(f, 's-p:'))}
           `
@@ -709,7 +722,7 @@ export function Omnibox({
         ? html`
             <div class="section-kicker">
               <span class="kicker-dot emerald"></span>
-              <span>Alimenti base</span>
+              <span>${t(locale, 'omnibox.section_base')}</span>
             </div>
             ${local.base.map((f) => renderFoodRow(f, 's-b:'))}
           `
@@ -719,7 +732,7 @@ export function Omnibox({
         ? html`
             <div class="section-kicker">
               <span class="kicker-dot blue"></span>
-              <span>Open Food Facts</span>
+              <span>${t(locale, 'omnibox.section_off')}</span>
             </div>
             ${offState.results.map((item) => renderFoodRow(item.food, 'off:'))}
           `
@@ -737,7 +750,9 @@ export function Omnibox({
             >
               <span class="command-row-left">
                 ${IconSearch(16)}
-                <span>${offState.loading ? 'Ricerca su Open Food Facts…' : `Cerca "${searchQ}" su Open Food Facts`}</span>
+                <span>${offState.loading
+                  ? t(locale, 'omnibox.off_searching')
+                  : t(locale, 'omnibox.off_search_cta', { query: searchQ })}</span>
               </span>
               ${IconChevronRight(15)}
             </button>
@@ -747,7 +762,7 @@ export function Omnibox({
       <button class="command-row muted" onClick=${() => onOpenLabelForm(null)} data-testid="open-label-form">
         <span class="command-row-left">
           ${IconPlus(16)}
-          <span>Nuovo alimento da etichetta EU</span>
+          <span>${t(locale, 'omnibox.new_label_cta')}</span>
         </span>
         ${IconChevronRight(15)}
       </button>
@@ -756,7 +771,7 @@ export function Omnibox({
         ? html`
             <div class="inline-toast" data-testid="inline-added-toast">
               <span>${lastAddedToast.text}</span>
-              <button class="link-btn accent" onClick=${onUndoLast}>Annulla</button>
+              <button class="link-btn accent" onClick=${onUndoLast}>${t(locale, 'omnibox.undo')}</button>
             </div>
           `
         : null}

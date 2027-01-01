@@ -94,6 +94,12 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
   });
 
   try {
+    // Pin browser language deterministically to en-US regardless of host OS locale.
+    await session.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `Object.defineProperty(navigator, 'language', { get: () => 'en-US', configurable: true });
+               Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'], configurable: true });`,
+    });
+
     // 1. Boot app & verify manifest crossorigin="use-credentials" + zero <44px targets on Oggi
     await session.send('Page.navigate', { url: server.url });
     await waitFor(session, `document.querySelector('[data-testid="open-omnibox"]')`, { label: 'app shell rendered' });
@@ -109,10 +115,10 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     const smallOggi = await getSmallTargets(session, '.app-shell');
     assert.deepEqual(smallOggi, [], `found <44px targets on Oggi: ${JSON.stringify(smallOggi)}`);
 
-    // Give base-foods-it.json a moment to finish loading
+    // Give base-foods-en.json a moment to finish loading
     await waitFor(
       session,
-      `await fetch('/data/base-foods-it.json').then(r => r.ok)`,
+      `await fetch('/data/base-foods-en.json').then(r => r.ok)`,
       { label: 'base foods endpoint available' }
     );
 
@@ -143,7 +149,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     await setInputValue(session, '[data-testid="omnibox-input"]', '+500 35p cena');
     await waitFor(session, `document.querySelector('[data-testid="quick-add-commit"]')`);
     await click(session, '[data-testid="quick-add-commit"]');
-    await click(session, 'button[aria-label="Chiudi"]');
+    await click(session, '[data-testid="sheet-close-btn"]');
 
     const primaryAfterQuick = await evaluate(
       session,
@@ -323,9 +329,9 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     );
     assert.ok(tagBadgeText.includes('1/1'), `expected tag badge 1/1, got "${tagBadgeText}"`);
 
-    // Expand Colazione card first (Option A collapsed by default)
-    await waitFor(session, `document.querySelector('[data-testid="slot-toggle-colazione"]')`);
-    await click(session, '[data-testid="slot-toggle-colazione"]');
+    // Expand Breakfast card first (collapsed by default)
+    await waitFor(session, `document.querySelector('[data-testid="slot-toggle-breakfast"]')`);
+    await click(session, '[data-testid="slot-toggle-breakfast"]');
 
     // Verify multi-item template collapsed into template-group, expands, dedupes unit_label, and clears on 1/2x
     await waitFor(session, `document.querySelector('[data-testid="template-group-tpl:colazione-test"]')`, {
@@ -335,13 +341,13 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     await waitFor(session, `document.querySelector('[data-testid="delete-template-group-tpl:colazione-test"]')`);
     const groupText = await evaluate(
       session,
-      `return document.querySelector('[data-testid="slot-colazione"]')?.textContent || '';`
+      `return document.querySelector('[data-testid="slot-breakfast"]')?.textContent || '';`
     );
     assert.ok(!groupText.includes('50 g'), `unit_label should be cleared on 1/2x scale, got: ${groupText}`);
     assert.ok(!groupText.includes('2 fette'), `unscaled unit_label should be cleared on 1/2x scale, got: ${groupText}`);
     assert.ok(!groupText.includes('25g · 50'), `must never render duplicate unscaled unit_label`);
 
-    // Test 1-tap Elimina pasto removes both child entries of the template group
+    // Test 1-tap Delete meal removes both child entries of the template group
     await click(session, '[data-testid="delete-template-group-tpl:colazione-test"]');
     await waitFor(
       session,
@@ -349,7 +355,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
       { label: 'template group deleted in 1 tap' }
     );
 
-    // Check idle Omnibox: Frequenti has BOTH templates and personal foods + Pasti tab has natural numeric sort (1, 2, 10)
+    // Check idle Omnibox: Frequent has BOTH templates and personal foods + Meals tab has natural numeric sort (1, 2, 10)
     await click(session, '[data-testid="open-omnibox"]');
     await waitFor(session, `document.querySelector('[data-testid="frequenti-list"]')`);
     const freqCheck = await evaluate(
@@ -359,12 +365,12 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
        const freqFoods = freq.querySelectorAll('[data-testid^="food-row-"]').length;
        return { freqTpls, freqFoods };`
     );
-    assert.ok(freqCheck.freqTpls >= 1, `expected >=1 template in Frequenti, got ${freqCheck.freqTpls}`);
-    assert.ok(freqCheck.freqFoods >= 1, `expected >=1 personal food in Frequenti, got ${freqCheck.freqFoods}`);
+    assert.ok(freqCheck.freqTpls >= 1, `expected >=1 template in Frequent, got ${freqCheck.freqTpls}`);
+    assert.ok(freqCheck.freqFoods >= 1, `expected >=1 personal food in Frequent, got ${freqCheck.freqFoods}`);
 
     await evaluate(
       session,
-      `const tab = [...document.querySelectorAll('[role="tab"]')].find(el => el.textContent.trim() === 'Pasti');
+      `const tab = [...document.querySelectorAll('[role="tab"]')].find(el => el.textContent.trim() === 'Meals');
        if (tab) tab.click();`
     );
     await waitFor(session, `document.querySelectorAll('[data-testid^="template-row-"]').length === 4`);
@@ -376,23 +382,23 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     const idx2 = tplNames.findIndex((n) => n.startsWith('2 ·'));
     const idx10 = tplNames.findIndex((n) => n.startsWith('10 ·'));
     assert.ok(idx1 >= 0 && idx2 > idx1 && idx10 > idx2, `expected natural numeric sort 1, 2, 10, got ${JSON.stringify(tplNames)}`);
-    await click(session, 'button[aria-label="Chiudi"]');
+    await click(session, '[data-testid="sheet-close-btn"]');
 
-    // Re-log Colazione Rapida 1x in Colazione so count check in step 7 matches, verifying 1x formatUnitLabel dedupe ("50g · 50 g" never rendered)
+    // Re-log Colazione Rapida 1x in Breakfast so count check in step 7 matches, verifying 1x formatUnitLabel dedupe ("50g · 50 g" never rendered)
     await click(session, '[data-testid="open-omnibox"]');
     await waitFor(session, `document.querySelector('[data-testid="add-template-tpl:colazione-test"]')`);
     await evaluate(
       session,
-      `const r = [...document.querySelectorAll('[role="radio"]')].find(el => el.textContent.trim() === 'Colazione');
+      `const r = [...document.querySelectorAll('[role="radio"]')].find(el => el.getAttribute('data-slot') === 'breakfast');
        if (r) r.click();`
     );
     await waitFor(session, `document.querySelector('[data-testid="add-template-tpl:colazione-test"]')`);
     await click(session, '[data-testid="add-template-tpl:colazione-test"]');
-    await click(session, 'button[aria-label="Chiudi"]');
-    await waitFor(session, `document.querySelector('[data-testid="slot-colazione"] [data-testid="template-group-tpl:colazione-test"]')`);
-    await click(session, '[data-testid="slot-colazione"] [data-testid="template-group-tpl:colazione-test"]');
-    await waitFor(session, `document.querySelector('[data-testid="slot-colazione"] [data-testid="delete-template-group-tpl:colazione-test"]')`);
-    const col1xText = await evaluate(session, `return document.querySelector('[data-testid="slot-colazione"]')?.textContent || '';`);
+    await click(session, '[data-testid="sheet-close-btn"]');
+    await waitFor(session, `document.querySelector('[data-testid="slot-breakfast"] [data-testid="template-group-tpl:colazione-test"]')`);
+    await click(session, '[data-testid="slot-breakfast"] [data-testid="template-group-tpl:colazione-test"]');
+    await waitFor(session, `document.querySelector('[data-testid="slot-breakfast"] [data-testid="delete-template-group-tpl:colazione-test"]')`);
+    const col1xText = await evaluate(session, `return document.querySelector('[data-testid="slot-breakfast"]')?.textContent || '';`);
     assert.ok(!col1xText.includes('50g · 50 g'), `formatUnitLabel must dedupe 50g · 50 g, got: ${col1xText}`);
     assert.ok(col1xText.includes('2 fette'), `1x non-duplicate unit_label should be preserved, got: ${col1xText}`);
 
@@ -406,36 +412,36 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     assert.equal(exported?.version, 1);
     assert.equal(exported?.profiles?.length, 2);
     assert.equal(exported?.templates?.length, 4);
-    await click(session, 'button[aria-label="Chiudi impostazioni"]');
+    await click(session, '[data-testid="settings-close-btn"]');
 
     // Verify coalescing of duplicate 0g-protein entries + no "0P" printed
     await click(session, '[data-testid="open-omnibox"]');
     await waitFor(session, `document.querySelector('[data-testid="omnibox-input"]')`);
     await evaluate(
       session,
-      `const r = [...document.querySelectorAll('[role="radio"]')].find(el => el.textContent.trim() === 'Spuntini');
+      `const r = [...document.querySelectorAll('[role="radio"]')].find(el => el.getAttribute('data-slot') === 'snacks');
        if (r) r.click();`
     );
-    await setInputValue(session, '[data-testid="omnibox-input"]', '5 olio extravergine');
+    await setInputValue(session, '[data-testid="omnibox-input"]', '5 olive oil');
     await waitFor(session, `document.querySelector('[data-testid="add-food-base:olio-extravergine-d-oliva"]')`);
     await click(session, '[data-testid="add-food-base:olio-extravergine-d-oliva"]');
     await waitFor(session, `document.querySelector('[data-testid="inline-added-toast"]')`);
     await click(session, '[data-testid="add-food-base:olio-extravergine-d-oliva"]');
-    await click(session, 'button[aria-label="Chiudi"]');
+    await click(session, '[data-testid="sheet-close-btn"]');
 
-    await waitFor(session, `document.querySelector('[data-testid="slot-toggle-spuntini"]')`);
-    await click(session, '[data-testid="slot-toggle-spuntini"]');
-    await waitFor(session, `document.querySelector('[data-testid="slot-spuntini"] [data-testid="dup-row"]')`, {
+    await waitFor(session, `document.querySelector('[data-testid="slot-toggle-snacks"]')`);
+    await click(session, '[data-testid="slot-toggle-snacks"]');
+    await waitFor(session, `document.querySelector('[data-testid="slot-snacks"] [data-testid="dup-row"]')`, {
       label: 'identical duplicate oil entries coalesced into 1 dup-row',
     });
     const oilDupText = await evaluate(
       session,
-      `return document.querySelector('[data-testid="slot-spuntini"] [data-testid="dup-row"]')?.textContent || '';`
+      `return document.querySelector('[data-testid="slot-snacks"] [data-testid="dup-row"]')?.textContent || '';`
     );
     assert.ok(oilDupText.includes('2×'), `expected coalesced 2× badge, got: ${oilDupText}`);
     assert.ok(!/\b0P\b/.test(oilDupText), `must never print 0P on zero-protein foods, got: ${oilDupText}`);
-    // Collapse Spuntini back down for clean state before step 7
-    await click(session, '[data-testid="slot-toggle-spuntini"]');
+    // Collapse Snacks back down for clean state before step 7
+    await click(session, '[data-testid="slot-toggle-snacks"]');
 
     // 7. Simulate CF Access session expiry (401 on sync) -> non-blocking sync pill in sync strip
     await evaluate(
@@ -455,7 +461,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     await setInputValue(session, '[data-testid="omnibox-input"]', '+200 10p');
     await waitFor(session, `document.querySelector('[data-testid="quick-add-commit"]')`);
     await click(session, '[data-testid="quick-add-commit"]');
-    await click(session, 'button[aria-label="Chiudi"]');
+    await click(session, '[data-testid="sheet-close-btn"]');
 
     await waitFor(session, `document.querySelector('[data-testid="sync-pill"]')`, {
       timeout: 5000,
@@ -466,7 +472,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
       session,
       `return document.querySelector('[data-testid="sync-pill"]')?.textContent || '';`
     );
-    assert.ok(pillText.includes('Da sincronizzare'), `expected sync pill text, got "${pillText}"`);
+    assert.ok(pillText.includes('Needs sync'), `expected sync pill text, got "${pillText}"`);
 
     // Expand all collapsed populated meal cards (and any dup rows) to inspect live entry rows
     await evaluate(
@@ -602,7 +608,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     // 9c. Oggi -> Omnibox -> UI close button unwinds history cleanly (no orphan entries)
     await click(session, '[data-testid="open-omnibox"]');
     await waitFor(session, `document.querySelector('[data-testid="omnibox-input"]')`);
-    await click(session, 'button[aria-label="Chiudi"]');
+    await click(session, '[data-testid="sheet-close-btn"]');
     await waitFor(
       session,
       `!document.querySelector('.sheet') && window.history.state?.calDepth === 0`,
@@ -629,7 +635,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     await setInputValue(session, '[data-testid="omnibox-input"]', '+123 12p cachecheck');
     await waitFor(session, `document.querySelector('[data-testid="quick-add-commit"]')`);
     await click(session, '[data-testid="quick-add-commit"]');
-    await click(session, 'button[aria-label="Chiudi"]');
+    await click(session, '[data-testid="sheet-close-btn"]');
     await waitFor(session, `!document.querySelector('.sheet') && (window.history.state?.calDepth ?? 0) === 0`);
 
     await evaluate(
@@ -689,7 +695,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
       `return document.querySelector('[data-testid="new-api-key-value"]').value;`
     );
     assert.match(mintedToken, /^cal_/);
-    await click(session, 'button[aria-label="Chiudi impostazioni"]');
+    await click(session, '[data-testid="settings-close-btn"]');
 
     // Log an entry via /api/agent/log using the minted key, then trigger visibilitychange (after >15s clock advance)
     const agentLogRes = await evaluate(
@@ -697,7 +703,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
       `const r = await fetch('/api/agent/log', {
          method: 'POST',
          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ${mintedToken}' },
-         body: JSON.stringify({ slot: 'cena', items: [{ name: 'AgentVisibilityDish', kcal: 333, protein: 28, carbs: 30, fat: 11 }] })
+         body: JSON.stringify({ slot: 'dinner', items: [{ name: 'AgentVisibilityDish', kcal: 333, protein: 28, carbs: 30, fat: 11 }] })
        });
        return r.status;`
     );
@@ -713,7 +719,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     );
     await waitFor(
       session,
-      `document.querySelector('[data-testid="slot-cena"]')?.textContent?.includes('AgentVisibilityDish')`,
+      `document.querySelector('[data-testid="slot-dinner"]')?.textContent?.includes('AgentVisibilityDish')`,
       { timeout: 5000, label: 'visibilitychange pulled agent-logged entry onto Oggi' }
     );
 
@@ -726,6 +732,173 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     await waitFor(session, `!document.querySelector('[data-testid^="revoke-key-"]')`, {
       label: 'API key revoked in Settings UI',
     });
+
+    // 12. Live en <-> it language switch in Settings -> Appearance + legacy IT slot ProfileExport
+    // Track base-foods-*.json fetches via Performance API / fetch wrapper
+    await evaluate(
+      session,
+      `window.__baseFoodsFetches = [];
+       const origFetchI18n = window.fetch.bind(window);
+       window.fetch = (input, init) => {
+         const u = typeof input === 'string' ? input : input?.url || '';
+         if (u.includes('/data/base-foods-')) window.__baseFoodsFetches.push(u);
+         return origFetchI18n(input, init);
+       };
+       return true;`
+    );
+
+    // Import a fresh legacy Italian-slot ProfileExport (colazione + pranzo)
+    const legacyNow = Date.now();
+    const legacyProfile = {
+      version: 1,
+      exported_at: legacyNow,
+      profiles: [{ id: 'prof:legacy', name: 'Legacy', kcal: 2100, protein: 130, carbs: 220, fat: 70, sort_order: 0, updated_at: legacyNow, deleted_at: null }],
+      foods: [],
+      tags: [],
+      templates: [
+        {
+          id: 'tpl:legacy-colazione',
+          name: 'LegacyColazione',
+          default_slot: 'colazione',
+          items: [{ food_id: null, name: 'Latte Legacy', grams: 200, unit_label: '200 ml', kcal: 92, carbs: 9.8, protein: 6.6, fat: 3 }],
+          tags: [],
+          updated_at: legacyNow,
+          deleted_at: null,
+        },
+        {
+          id: 'tpl:legacy-pranzo',
+          name: 'LegacyPranzo',
+          default_slot: 'pranzo',
+          items: [{ food_id: null, name: 'Riso Legacy', grams: 100, unit_label: '100 g', kcal: 350, carbs: 78, protein: 7, fat: 0.6 }],
+          tags: [],
+          updated_at: legacyNow,
+          deleted_at: null,
+        },
+      ],
+    };
+    await click(session, '[data-testid="settings-toggle-io"]');
+    await waitFor(session, `document.querySelector('[data-testid="import-json-textarea"]')`);
+    await setInputValue(session, '[data-testid="import-json-textarea"]', JSON.stringify(legacyProfile));
+    await click(session, '[data-testid="import-json-btn"]');
+    await waitFor(session, `document.querySelector('[data-testid="import-result"]')`);
+
+    // Log the legacy colazione & pranzo templates in EN mode -> must land under canonical breakfast & lunch slots
+    await click(session, '[data-testid="settings-toggle-templates"]');
+    await waitFor(session, `document.querySelector('[data-testid="settings-tpl-tpl:legacy-colazione"]')`);
+    await click(session, '[data-testid="settings-tpl-tpl:legacy-colazione"]');
+    await waitFor(session, `document.querySelector('[data-testid="tpl-1x-tpl:legacy-colazione"], [data-testid="tpl-full-tpl:legacy-colazione"], [data-testid="tpl-half-tpl:legacy-colazione"]')`);
+    await evaluate(
+      session,
+      `const b = document.querySelector('[data-testid="tpl-1x-tpl:legacy-colazione"]')
+         || document.querySelector('[data-testid="tpl-full-tpl:legacy-colazione"]')
+         || document.querySelector('[data-testid="tpl-half-tpl:legacy-colazione"]');
+       if (b) b.click();`
+    );
+
+    // Logging a template from Settings closes the drawer back to Oggi; reopen Settings to toggle language
+    await waitFor(session, `document.querySelector('[data-testid="open-settings"]')`);
+    await evaluate(
+      session,
+      `if (!document.querySelector('[data-testid="settings-drawer"]')) document.querySelector('[data-testid="open-settings"]').click();`
+    );
+
+    // Switch live EN -> IT in Settings -> Appearance
+    await waitFor(session, `document.querySelector('[data-testid="lang-it"]')`);
+    await click(session, '[data-testid="lang-it"]');
+    await waitFor(session, `document.documentElement.lang === 'it'`, {
+      label: 'documentElement.lang updated to it',
+    });
+    await waitFor(
+      session,
+      `window.__baseFoodsFetches.some(u => u.includes('/data/base-foods-it.json'))`,
+      { label: 'base-foods-it.json fetched after switch to it' }
+    );
+    await click(session, '[data-testid="settings-close-btn"]');
+
+    // Verify Italian slots, HUD, and legacy colazione entry rendered under canonical slot-breakfast
+    const itSnapshot = await evaluate(
+      session,
+      `return {
+         lang: document.documentElement.lang,
+         hudText: document.querySelector('[data-testid="hud-card"]')?.textContent || '',
+         breakfastText: document.querySelector('[data-testid="slot-breakfast"]')?.textContent || '',
+         lunchText: document.querySelector('[data-testid="slot-lunch"]')?.textContent || '',
+         dinnerText: document.querySelector('[data-testid="slot-dinner"]')?.textContent || '',
+         snacksText: document.querySelector('[data-testid="slot-snacks"]')?.textContent || '',
+       };`
+    );
+    assert.equal(itSnapshot.lang, 'it');
+    assert.ok(itSnapshot.hudText.includes('Proteine') || itSnapshot.hudText.includes('Calorie'), `expected IT HUD, got: ${itSnapshot.hudText}`);
+    assert.ok(itSnapshot.breakfastText.includes('Colazione'), `expected IT Breakfast label, got: ${itSnapshot.breakfastText}`);
+    assert.ok(itSnapshot.breakfastText.includes('LegacyColazione'), `expected legacy colazione entry in slot-breakfast, got: ${itSnapshot.breakfastText}`);
+    assert.ok(itSnapshot.lunchText.includes('Pranzo'), `expected IT Lunch label, got: ${itSnapshot.lunchText}`);
+    assert.ok(itSnapshot.dinnerText.includes('Cena'), `expected IT Dinner label, got: ${itSnapshot.dinnerText}`);
+    assert.ok(itSnapshot.snacksText.includes('Spuntini'), `expected IT Snacks label, got: ${itSnapshot.snacksText}`);
+
+    // Verify cooked guardrail and EU label form render in IT
+    await click(session, '[data-testid="open-omnibox"]');
+    await waitFor(session, `document.querySelector('[data-testid="omnibox-input"]')`);
+    await setInputValue(session, '[data-testid="omnibox-input"]', '250 pasta');
+    await waitFor(session, `document.querySelector('[data-testid="cooked-guardrail"]')`);
+    const itGuard = await evaluate(session, `return document.querySelector('[data-testid="cooked-guardrail"]')?.textContent || '';`);
+    assert.ok(/crudo|cotto|peso/i.test(itGuard), `expected IT cooked guardrail text, got: ${itGuard}`);
+
+    await setInputValue(session, '[data-testid="omnibox-input"]', 'nessun-alimento-it-xyz');
+    await waitFor(session, `document.querySelector('[data-testid="open-label-form"]')`);
+    await click(session, '[data-testid="open-label-form"]');
+    await waitFor(session, `document.querySelector('[data-testid="label-form"]')`);
+    const itLabelText = await evaluate(session, `return document.querySelector('[data-testid="label-form"]')?.textContent || '';`);
+    assert.ok(/Grassi|Proteine|Carboidrati|Energia/i.test(itLabelText), `expected IT EU label form text, got: ${itLabelText}`);
+    await click(session, '[data-testid="sheet-close-btn"]');
+
+    // Switch live IT -> EN in Settings -> Appearance
+    await click(session, '[data-testid="open-settings"]');
+    await waitFor(session, `document.querySelector('[data-testid="lang-en"]')`);
+    await click(session, '[data-testid="lang-en"]');
+    await waitFor(session, `document.documentElement.lang === 'en'`, {
+      label: 'documentElement.lang switched back to en',
+    });
+    await waitFor(
+      session,
+      `window.__baseFoodsFetches.some(u => u.includes('/data/base-foods-en.json'))`,
+      { label: 'base-foods-en.json fetched after switch back to en' }
+    );
+    await click(session, '[data-testid="settings-close-btn"]');
+
+    // Verify EN slots, HUD, legacy entry still under canonical slot-breakfast, cooked guardrail, and EU label form
+    const enSnapshot = await evaluate(
+      session,
+      `return {
+         lang: document.documentElement.lang,
+         hudText: document.querySelector('[data-testid="hud-card"]')?.textContent || '',
+         breakfastText: document.querySelector('[data-testid="slot-breakfast"]')?.textContent || '',
+         lunchText: document.querySelector('[data-testid="slot-lunch"]')?.textContent || '',
+         dinnerText: document.querySelector('[data-testid="slot-dinner"]')?.textContent || '',
+         snacksText: document.querySelector('[data-testid="slot-snacks"]')?.textContent || '',
+       };`
+    );
+    assert.equal(enSnapshot.lang, 'en');
+    assert.ok(enSnapshot.hudText.includes('Protein') || enSnapshot.hudText.includes('Calories'), `expected EN HUD, got: ${enSnapshot.hudText}`);
+    assert.ok(enSnapshot.breakfastText.includes('Breakfast'), `expected EN Breakfast label, got: ${enSnapshot.breakfastText}`);
+    assert.ok(enSnapshot.breakfastText.includes('LegacyColazione'), `expected legacy colazione entry in slot-breakfast (EN), got: ${enSnapshot.breakfastText}`);
+    assert.ok(enSnapshot.lunchText.includes('Lunch'), `expected EN Lunch label, got: ${enSnapshot.lunchText}`);
+    assert.ok(enSnapshot.dinnerText.includes('Dinner'), `expected EN Dinner label, got: ${enSnapshot.dinnerText}`);
+    assert.ok(enSnapshot.snacksText.includes('Snacks'), `expected EN Snacks label, got: ${enSnapshot.snacksText}`);
+
+    await click(session, '[data-testid="open-omnibox"]');
+    await waitFor(session, `document.querySelector('[data-testid="omnibox-input"]')`);
+    await setInputValue(session, '[data-testid="omnibox-input"]', '250 pasta');
+    await waitFor(session, `document.querySelector('[data-testid="cooked-guardrail"]')`);
+    const enGuard = await evaluate(session, `return document.querySelector('[data-testid="cooked-guardrail"]')?.textContent || '';`);
+    assert.ok(/dry|cooked|weight/i.test(enGuard), `expected EN cooked guardrail text, got: ${enGuard}`);
+
+    await setInputValue(session, '[data-testid="omnibox-input"]', 'no-such-food-en-xyz');
+    await waitFor(session, `document.querySelector('[data-testid="open-label-form"]')`);
+    await click(session, '[data-testid="open-label-form"]');
+    await waitFor(session, `document.querySelector('[data-testid="label-form"]')`);
+    const enLabelText = await evaluate(session, `return document.querySelector('[data-testid="label-form"]')?.textContent || '';`);
+    assert.ok(/Fat|Protein|Carbs|Energy/i.test(enLabelText), `expected EN EU label form text, got: ${enLabelText}`);
+    await click(session, '[data-testid="sheet-close-btn"]');
 
     assert.equal(pageErrors.length, 0, `unexpected page errors: ${pageErrors.join(' | ')}`);
     assert.equal(consoleErrors.length, 0, `unexpected console errors: ${consoleErrors.join(' | ')}`);

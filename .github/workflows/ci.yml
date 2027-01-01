@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Verify Chrome binary is available for E2E
+        run: command -v google-chrome
+
+      - name: Run full verification suite with enforced coverage and E2E
+        env:
+          CI: 'true'
+        run: bash tests/run.sh
+
+      - name: Verify Workers static asset staging
+        run: |
+          node scripts/stage-assets.mjs
+          test -z "$(git status --porcelain)"

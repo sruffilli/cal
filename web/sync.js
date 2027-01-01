@@ -31,6 +31,7 @@ function isAuthBlocked(res) {
 }
 
 export function createSyncEngine({ onStateChange, onPulled } = {}) {
+  let activeLocale = 'en';
   let state = {
     status: 'idle', // 'idle' | 'syncing' | 'ok' | 'offline' | 'auth_expired' | 'error'
     authExpired: false,
@@ -69,7 +70,7 @@ export function createSyncEngine({ onStateChange, onPulled } = {}) {
         status: 'auth_expired',
         authExpired: true,
         syncPaused: true,
-        lastError: 'Sessione scaduta',
+        lastError: 'auth_expired',
       });
       const err = new Error('auth_expired');
       err.code = 'auth_expired';
@@ -242,7 +243,7 @@ export function createSyncEngine({ onStateChange, onPulled } = {}) {
         await refreshPendingCount();
         emit({
           status: offline ? 'offline' : 'error',
-          lastError: offline ? 'Offline' : err?.message || 'Errore sync',
+          lastError: offline ? 'offline' : err?.message || 'sync_error',
         });
         return { ok: false, reason: offline ? 'offline' : 'error', error: err };
       } finally {
@@ -296,11 +297,11 @@ export function createSyncEngine({ onStateChange, onPulled } = {}) {
     }
   }
 
-  async function searchOff(query, limit = 8) {
+  async function searchOff(query, limit = 8, lang = activeLocale) {
     try {
       const res = await safeApiFetch('/api/off/search', {
         method: 'POST',
-        body: JSON.stringify({ q: String(query || '').trim(), limit }),
+        body: JSON.stringify({ q: String(query || '').trim(), limit, lang }),
       });
       if (res.status === 429) {
         const body = await res.json().catch(() => ({}));
@@ -399,7 +400,7 @@ export function createSyncEngine({ onStateChange, onPulled } = {}) {
         void pullAndNotify();
       });
       window.addEventListener('offline', () => {
-        emit({ status: 'offline', lastError: 'Offline' });
+        emit({ status: 'offline', lastError: 'offline' });
       });
     }
     if (typeof document !== 'undefined') {
@@ -415,6 +416,9 @@ export function createSyncEngine({ onStateChange, onPulled } = {}) {
 
   return {
     init,
+    setLocale: (loc) => {
+      if (typeof loc === 'string' && loc) activeLocale = loc;
+    },
     getState: () => ({ ...state }),
     enqueue,
     enqueueBatch,

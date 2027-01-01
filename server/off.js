@@ -1,4 +1,4 @@
-import { checkMacroSanity, numFromRaw, round1 } from '../src/core/schema.js';
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES, checkMacroSanity, numFromRaw, round1 } from '../src/core/schema.js';
 import { normalizeText } from '../src/core/search.js';
 
 export const DEFAULT_OFF_USER_AGENT = 'CalPWA/1.0 (+https://cal.example.com)';
@@ -6,9 +6,16 @@ export const OFF_HIT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 export const OFF_MISS_TTL_MS = 24 * 60 * 60 * 1000;
 export const SEARCH_RATE_LIMIT_PER_MIN = 8;
 
+function resolveOffLang(lang) {
+  if (typeof lang !== 'string') return DEFAULT_LOCALE;
+  const k = lang.trim().toLowerCase();
+  return SUPPORTED_LOCALES.includes(k) ? k : DEFAULT_LOCALE;
+}
+
 const OFF_PRODUCT_FIELDS = [
   'code',
   'product_name',
+  'product_name_en',
   'product_name_it',
   'brands',
   'quantity',
@@ -21,6 +28,7 @@ const OFF_PRODUCT_FIELDS = [
 const OFF_SEARCH_FIELDS = [
   'code',
   'product_name',
+  'product_name_en',
   'product_name_it',
   'brands',
   'quantity',
@@ -57,10 +65,14 @@ function parseSalt(nutriments) {
   return null;
 }
 
-export function normalizeOffProduct(product, fallbackEan = null, nowMs = Date.now()) {
+export function normalizeOffProduct(product, fallbackEan = null, nowMs = Date.now(), lang = DEFAULT_LOCALE) {
   if (!product || typeof product !== 'object') return null;
+  const safeLang = resolveOffLang(lang);
   const ean = String(product.code || fallbackEan || '').trim();
-  const name = String(product.product_name_it || product.product_name || '').trim();
+  const localizedName = safeLang === 'it'
+    ? (product.product_name_it || product.product_name || product.product_name_en)
+    : (product.product_name_en || product.product_name || product.product_name_it);
+  const name = String(localizedName || '').trim();
   if (!name) return null;
 
   const nutriments = product.nutriments && typeof product.nutriments === 'object' ? product.nutriments : {};
@@ -82,7 +94,7 @@ export function normalizeOffProduct(product, fallbackEan = null, nowMs = Date.no
   if (servingQty != null && servingQty > 0) {
     const label = typeof product.serving_size === 'string' && product.serving_size.trim()
       ? product.serving_size.trim()
-      : '1 porzione';
+      : (safeLang === 'it' ? '1 porzione' : '1 serving');
     servings.push({ label, grams: round1(servingQty) });
   }
 
@@ -203,7 +215,8 @@ export function createOffClient({
     };
   }
 
-  async function searchProducts(userEmail, query, limit = 8) {
+  async function searchProducts(userEmail, query, limit = 8, lang = DEFAULT_LOCALE) {
+    const safeLang = resolveOffLang(lang);
     const ts = now();
     const rate = await db.checkRateLimit(`off_search:${userEmail}`, searchLimitPerMin, 60_000, ts, true);
     if (!rate.allowed) {
@@ -227,7 +240,7 @@ export function createOffClient({
         },
         body: JSON.stringify({
           q: query,
-          langs: ['it'],
+          langs: [safeLang],
           page_size: pageSize,
           fields: OFF_SEARCH_FIELDS,
         }),
@@ -260,7 +273,7 @@ export function createOffClient({
     const results = [];
 
     for (const hit of rawHits) {
-      const normalized = normalizeOffProduct(hit, null, now());
+      const normalized = normalizeOffProduct(hit, null, now(), safeLang);
       if (!normalized) continue;
       if (normalized.food.kcal <= 0) continue;
       const dedupeKey = `${normalizeText(normalized.food.name)}|${normalizeText(normalized.food.brand || '')}|${Math.round(normalized.food.kcal)}`;

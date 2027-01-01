@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from '../src/core/schema.js';
 import { createAuthVerifier, resolveAuthConfig } from './auth.js';
 import { openDatabase } from './db-node.js';
 import { DEFAULT_OFF_USER_AGENT, createOffClient } from './off.js';
@@ -45,15 +46,22 @@ function sendText(res, status, text) {
   res.end(payload);
 }
 
-function loadBaseFoods(dataDir) {
-  try {
-    const p = path.join(dataDir, 'base-foods-it.json');
-    if (!fs.existsSync(p)) return [];
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
-    return Array.isArray(parsed?.foods) ? parsed.foods : [];
-  } catch {
-    return [];
+function loadBaseFoodsByLocale(dataDir) {
+  const map = {};
+  for (const loc of SUPPORTED_LOCALES) {
+    try {
+      const p = path.join(dataDir, `base-foods-${loc}.json`);
+      if (!fs.existsSync(p)) {
+        map[loc] = [];
+        continue;
+      }
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      map[loc] = Array.isArray(parsed?.foods) ? parsed.foods : [];
+    } catch {
+      map[loc] = [];
+    }
   }
+  return map;
 }
 
 function safeResolve(baseDir, relPath) {
@@ -155,7 +163,10 @@ export function createApp(options = {}) {
 
   const dbPath = options.dbPath ?? env.DB_PATH ?? '/data/cal.sqlite';
   const db = openDatabase(dbPath, { now });
-  const baseFoods = loadBaseFoods(dataDir);
+  const baseFoodsByLocale = loadBaseFoodsByLocale(dataDir);
+  const baseFoods = baseFoodsByLocale[DEFAULT_LOCALE]?.length
+    ? baseFoodsByLocale[DEFAULT_LOCALE]
+    : (baseFoodsByLocale.it || []);
 
   const offUserAgent = options.offUserAgent ?? env.OFF_USER_AGENT ?? DEFAULT_OFF_USER_AGENT;
   const off = createOffClient({
@@ -202,8 +213,9 @@ export function createApp(options = {}) {
       });
       return;
     }
-    if (pathname === '/data/base-foods-it.json') {
-      serveFile(req, res, path.join(dataDir, 'base-foods-it.json'), {
+    const baseFoodsMatch = /^\/data\/base-foods-([a-z]{2})\.json$/.exec(pathname);
+    if (baseFoodsMatch && SUPPORTED_LOCALES.includes(baseFoodsMatch[1])) {
+      serveFile(req, res, path.join(dataDir, `base-foods-${baseFoodsMatch[1]}.json`), {
         contentType: 'application/json; charset=utf-8',
         cacheControl: 'private, no-cache',
       });
@@ -231,6 +243,7 @@ export function createApp(options = {}) {
     if (
       pathname.startsWith('/vendor/') ||
       pathname.startsWith('/ui/') ||
+      pathname.startsWith('/i18n/') ||
       /^\/[^/]+\.(?:js|mjs|css)$/.test(pathname)
     ) {
       const target = safeResolve(webDir, pathname.slice(1));
@@ -263,6 +276,7 @@ export function createApp(options = {}) {
           auth,
           off,
           baseFoods,
+          baseFoodsByLocale,
           now,
           clientIp: req.socket?.remoteAddress || 'unknown',
           agentAuthFailMax: options.agentAuthFailMax,

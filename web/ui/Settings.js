@@ -1,9 +1,10 @@
 // Settings drawer: inset grouped lists, zero nested borders, pure CSS switches,
-// collapsible sections by default (Profili giorno, Pasti salvati, Tag personalizzati, Import/Export JSON),
+// language selector (Auto | English | Italiano), collapsible sections by default,
 // quiet borderless sync footer.
 
 import { html, useState } from '../vendor/preact.mjs';
 import { numFromRaw, round0 } from '/core/schema.js';
+import { DEFAULT_LOCALE, formatItemCount, t } from '../i18n/index.js';
 import { makeId } from '../sync.js';
 import { IconChevronDown, IconChevronRight, IconClose, IconTrash } from './icons.js';
 
@@ -33,6 +34,7 @@ export function Settings({
   prefs,
   tagDefs,
   syncState,
+  locale = DEFAULT_LOCALE,
   onSaveProfile,
   onDeleteProfile,
   onLogTemplate,
@@ -71,6 +73,10 @@ export function Settings({
 
   const [importText, setImportText] = useState('');
   const [importMsg, setImportMsg] = useState(null);
+
+  const langPref = prefs.lang || 'auto';
+  const fatAbbr = t(locale, 'settings.macro_f');
+  const intlDateLocale = locale === 'it' ? 'it-IT' : 'en-GB';
 
   function toggleSection(key) {
     setOpenSection((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -128,7 +134,7 @@ export function Settings({
     const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || makeId('tag');
     const max = numFromRaw(newTagMax);
     const next = [
-      ...tagDefs.filter((t) => t.id !== slug),
+      ...tagDefs.filter((tag) => tag.id !== slug),
       { id: slug, label, icon: newTagIcon.trim(), dailyMax: max && max > 0 ? Math.round(max) : null },
     ];
     onSaveTags(next);
@@ -167,7 +173,7 @@ export function Settings({
       setCreatedKeyToken(res?.token || null);
       setNewKeyLabel('');
     } catch (err) {
-      setKeyError(err?.message || 'Errore creazione chiave');
+      setKeyError(err?.message || t(locale, 'settings.key_create_error'));
     }
   }
 
@@ -192,31 +198,55 @@ export function Settings({
     <div class="backdrop" data-testid="settings-drawer">
       <div class="sheet drawer">
         <div class="sheet-handle-row">
-          <span class="sheet-title">Impostazioni</span>
-          <button class="icon-btn" onClick=${onClose} aria-label="Chiudi impostazioni">
+          <span class="sheet-title">${t(locale, 'settings.title')}</span>
+          <button class="icon-btn" onClick=${onClose} aria-label=${t(locale, 'settings.close_aria')} data-testid="settings-close-btn">
             ${IconClose(18)}
           </button>
         </div>
 
         <div class="sheet-body">
-          <!-- Aspetto -->
-          <div class="settings-group-label">Aspetto</div>
+          <!-- Appearance & Language -->
+          <div class="settings-group-label">${t(locale, 'settings.appearance')}</div>
           <section class="settings-group">
             <${SwitchRow}
-              label="Proteine in evidenza"
+              label=${t(locale, 'settings.protein_first')}
               checked=${Boolean(prefs.proteinFirst)}
               onToggle=${(val) => onUpdatePrefs({ ...prefs, proteinFirst: val })}
             />
             <${SwitchRow}
-              label="Colori neutri oltre target"
+              label=${t(locale, 'settings.neutral_colors')}
               checked=${prefs.neutralColors !== false}
               onToggle=${(val) => onUpdatePrefs({ ...prefs, neutralColors: val })}
             />
             <${SwitchRow}
-              label="Mostra saturi e sale"
+              label=${t(locale, 'settings.show_sat_salt')}
               checked=${Boolean(prefs.showSatSalt)}
               onToggle=${(val) => onUpdatePrefs({ ...prefs, showSatSalt: val })}
             />
+            <div class="settings-lang-row">
+              <span class="toggle-label">${t(locale, 'settings.language')}</span>
+              <div class="segmented" role="radiogroup" aria-label=${t(locale, 'settings.language')}>
+                ${[
+                  { id: 'auto', labelKey: 'settings.lang_auto' },
+                  { id: 'en', labelKey: 'settings.lang_en' },
+                  { id: 'it', labelKey: 'settings.lang_it' },
+                ].map(
+                  (opt) => html`
+                    <button
+                      type="button"
+                      key=${opt.id}
+                      role="radio"
+                      aria-checked=${langPref === opt.id}
+                      data-testid="lang-${opt.id}"
+                      class="seg-btn ${langPref === opt.id ? 'active' : ''}"
+                      onClick=${() => onUpdatePrefs({ ...prefs, lang: opt.id })}
+                    >
+                      ${t(locale, opt.labelKey)}
+                    </button>
+                  `
+                )}
+              </div>
+            </div>
           </section>
 
           <!-- Collapsible: Day Profiles -->
@@ -227,7 +257,7 @@ export function Settings({
               data-testid="settings-toggle-profiles"
               onClick=${() => toggleSection('profiles')}
             >
-              <span>Profili giorno (${profiles.length})</span>
+              <span>${t(locale, 'settings.profiles_section', { count: profiles.length })}</span>
               <span class="settings-disclosure-right">
                 ${openSection.profiles ? IconChevronDown(15) : IconChevronRight(15)}
               </span>
@@ -247,7 +277,7 @@ export function Settings({
                             <div class="settings-row-info">
                               <div class="settings-row-title">${p.name}</div>
                               <div class="settings-row-sub num">
-                                ${round0(p.kcal)} kcal · P ${round0(p.protein)} · C ${round0(p.carbs)} · G ${round0(p.fat)}
+                                ${round0(p.kcal)} kcal · P ${round0(p.protein)} · C ${round0(p.carbs)} · ${fatAbbr} ${round0(p.fat)}
                                 ${p.stretch_protein ? ` · stretch ${round0(p.stretch_protein)}g` : ''}
                               </div>
                             </div>
@@ -259,36 +289,36 @@ export function Settings({
                                 <form class="settings-sub-form" onSubmit=${commitProfile}>
                                   <input
                                     class="input"
-                                    placeholder="Nome profilo"
+                                    placeholder=${t(locale, 'settings.profile_name_placeholder')}
                                     value=${pName}
                                     onInput=${(e) => setPName(e.target.value)}
                                     required
                                   />
                                   <div class="grid-4">
                                     <div class="field-stack">
-                                      <label>Kcal</label>
+                                      <label>${t(locale, 'settings.macro_kcal')}</label>
                                       <input class="input num" inputmode="decimal" value=${pKcal} onInput=${(e) => setPKcal(e.target.value)} />
                                     </div>
                                     <div class="field-stack">
-                                      <label>P</label>
+                                      <label>${t(locale, 'settings.macro_p')}</label>
                                       <input class="input num" inputmode="decimal" value=${pProt} onInput=${(e) => setPProt(e.target.value)} />
                                     </div>
                                     <div class="field-stack">
-                                      <label>C</label>
+                                      <label>${t(locale, 'settings.macro_c')}</label>
                                       <input class="input num" inputmode="decimal" value=${pCarbs} onInput=${(e) => setPCarbs(e.target.value)} />
                                     </div>
                                     <div class="field-stack">
-                                      <label>G</label>
+                                      <label>${fatAbbr}</label>
                                       <input class="input num" inputmode="decimal" value=${pFat} onInput=${(e) => setPFat(e.target.value)} />
                                     </div>
                                   </div>
                                   <div class="field-stack">
-                                    <label>Proteine stretch opzionali (g)</label>
-                                    <input class="input num" inputmode="decimal" placeholder="opz" value=${pStretch} onInput=${(e) => setPStretch(e.target.value)} />
+                                    <label>${t(locale, 'settings.stretch_label')}</label>
+                                    <input class="input num" inputmode="decimal" placeholder=${t(locale, 'common.optional')} value=${pStretch} onInput=${(e) => setPStretch(e.target.value)} />
                                   </div>
                                   <div class="grid-2">
-                                    <button type="submit" class="btn primary sm">Salva</button>
-                                    <button type="button" class="btn sm" onClick=${() => setEditingProfile(null)}>Annulla</button>
+                                    <button type="submit" class="btn primary sm">${t(locale, 'common.save')}</button>
+                                    <button type="button" class="btn sm" onClick=${() => setEditingProfile(null)}>${t(locale, 'common.cancel')}</button>
                                   </div>
                                   ${editingObj && profiles.length > 1
                                     ? html`
@@ -300,7 +330,7 @@ export function Settings({
                                             setEditingProfile(null);
                                           }}
                                         >
-                                          Elimina profilo
+                                          ${t(locale, 'settings.delete_profile')}
                                         </button>
                                       `
                                     : null}
@@ -316,43 +346,43 @@ export function Settings({
                           <form class="settings-sub-form" onSubmit=${commitProfile}>
                             <input
                               class="input"
-                              placeholder="Nome profilo (es. Riposo, Allenamento)"
+                              placeholder=${t(locale, 'settings.profile_name_new_placeholder')}
                               value=${pName}
                               onInput=${(e) => setPName(e.target.value)}
                               required
                             />
                             <div class="grid-4">
                               <div class="field-stack">
-                                <label>Kcal</label>
+                                <label>${t(locale, 'settings.macro_kcal')}</label>
                                 <input class="input num" inputmode="decimal" value=${pKcal} onInput=${(e) => setPKcal(e.target.value)} />
                               </div>
                               <div class="field-stack">
-                                <label>P</label>
+                                <label>${t(locale, 'settings.macro_p')}</label>
                                 <input class="input num" inputmode="decimal" value=${pProt} onInput=${(e) => setPProt(e.target.value)} />
                               </div>
                               <div class="field-stack">
-                                <label>C</label>
+                                <label>${t(locale, 'settings.macro_c')}</label>
                                 <input class="input num" inputmode="decimal" value=${pCarbs} onInput=${(e) => setPCarbs(e.target.value)} />
                               </div>
                               <div class="field-stack">
-                                <label>G</label>
+                                <label>${fatAbbr}</label>
                                 <input class="input num" inputmode="decimal" value=${pFat} onInput=${(e) => setPFat(e.target.value)} />
                               </div>
                             </div>
                             <div class="field-stack">
-                              <label>Proteine stretch opzionali (g)</label>
-                              <input class="input num" inputmode="decimal" placeholder="opz" value=${pStretch} onInput=${(e) => setPStretch(e.target.value)} />
+                              <label>${t(locale, 'settings.stretch_label')}</label>
+                              <input class="input num" inputmode="decimal" placeholder=${t(locale, 'common.optional')} value=${pStretch} onInput=${(e) => setPStretch(e.target.value)} />
                             </div>
                             <div class="grid-2">
-                              <button type="submit" class="btn primary sm">Salva</button>
-                              <button type="button" class="btn sm" onClick=${() => setEditingProfile(null)}>Annulla</button>
+                              <button type="submit" class="btn primary sm">${t(locale, 'common.save')}</button>
+                              <button type="button" class="btn sm" onClick=${() => setEditingProfile(null)}>${t(locale, 'common.cancel')}</button>
                             </div>
                           </form>
                         `
                       : html`
                           <div class="settings-panel-pad">
                             <button class="btn sm full" onClick=${() => startProfileEdit(null)}>
-                              + Aggiungi profilo
+                              ${t(locale, 'settings.add_profile')}
                             </button>
                           </div>
                         `}
@@ -369,7 +399,7 @@ export function Settings({
               data-testid="settings-toggle-templates"
               onClick=${() => toggleSection('templates')}
             >
-              <span>Pasti salvati (${templates.length})</span>
+              <span>${t(locale, 'settings.templates_section', { count: templates.length })}</span>
               <span class="settings-disclosure-right">
                 ${openSection.templates ? IconChevronDown(15) : IconChevronRight(15)}
               </span>
@@ -379,21 +409,21 @@ export function Settings({
               ? html`
                   <div class="settings-panel">
                     ${templates.length === 0
-                      ? html`<div class="empty-state">Usa il segnalibro su un pasto in Oggi per salvarlo qui.</div>`
-                      : templates.map((t) => {
-                          const isOpen = expandedTplId === t.id;
+                      ? html`<div class="empty-state">${t(locale, 'settings.templates_empty')}</div>`
+                      : templates.map((tpl) => {
+                          const isOpen = expandedTplId === tpl.id;
                           return html`
-                            <div key=${t.id}>
+                            <div key=${tpl.id}>
                               <button
                                 class="settings-row settings-row-btn"
                                 aria-expanded=${isOpen}
-                                data-testid="settings-tpl-${t.id}"
-                                onClick=${() => setExpandedTplId((cur) => (cur === t.id ? null : t.id))}
+                                data-testid="settings-tpl-${tpl.id}"
+                                onClick=${() => setExpandedTplId((cur) => (cur === tpl.id ? null : tpl.id))}
                               >
                                 <div class="settings-row-info">
-                                  <div class="settings-row-title">${t.name}</div>
+                                  <div class="settings-row-title">${tpl.name}</div>
                                   <div class="settings-row-sub num">
-                                    ${`${(t.items || []).length} ${(t.items || []).length === 1 ? 'voce' : 'voci'} · ${round0((t.items || []).reduce((s, i) => s + (i.kcal || 0), 0))} kcal`}
+                                    ${`${formatItemCount((tpl.items || []).length, locale)} · ${round0((tpl.items || []).reduce((s, i) => s + (i.kcal || 0), 0))} kcal`}
                                   </div>
                                 </div>
                                 <span class="settings-disclosure-right">
@@ -407,20 +437,20 @@ export function Settings({
                                       <div class="tpl-scale-row">
                                         <button
                                           class="btn sm"
-                                          data-testid="tpl-half-${t.id}"
-                                          onClick=${() => { onLogTemplate(t, 0.5); onClose(); }}
+                                          data-testid="tpl-half-${tpl.id}"
+                                          onClick=${() => { onLogTemplate(tpl, 0.5); onClose(); }}
                                         >
                                           ½×
                                         </button>
                                         <button
                                           class="btn sm primary"
-                                          onClick=${() => { onLogTemplate(t, 1); onClose(); }}
+                                          onClick=${() => { onLogTemplate(tpl, 1); onClose(); }}
                                         >
                                           1×
                                         </button>
                                         <button
                                           class="btn sm"
-                                          onClick=${() => { onLogTemplate(t, 2); onClose(); }}
+                                          onClick=${() => { onLogTemplate(tpl, 2); onClose(); }}
                                         >
                                           2×
                                         </button>
@@ -428,12 +458,12 @@ export function Settings({
                                       <button
                                         class="btn sm danger full"
                                         onClick=${() => {
-                                          onDeleteTemplate(t);
+                                          onDeleteTemplate(tpl);
                                           setExpandedTplId(null);
                                         }}
                                       >
                                         ${IconTrash(15)}
-                                        <span>Elimina pasto salvato</span>
+                                        <span>${t(locale, 'settings.delete_template')}</span>
                                       </button>
                                     </div>
                                   `
@@ -454,7 +484,7 @@ export function Settings({
               data-testid="settings-toggle-tags"
               onClick=${() => toggleSection('tags')}
             >
-              <span>Tag personalizzati (${tagDefs.length})</span>
+              <span>${t(locale, 'settings.tags_section', { count: tagDefs.length })}</span>
               <span class="settings-disclosure-right">
                 ${openSection.tags ? IconChevronDown(15) : IconChevronRight(15)}
               </span>
@@ -464,18 +494,20 @@ export function Settings({
               ? html`
                   <div class="settings-panel">
                     ${tagDefs.map(
-                      (t) => html`
-                        <div class="settings-row" key=${t.id}>
+                      (tag) => html`
+                        <div class="settings-row" key=${tag.id}>
                           <div class="settings-row-info">
-                            <div class="settings-row-title">${t.icon ? `${t.icon} ` : ''}${t.label}</div>
+                            <div class="settings-row-title">${tag.icon ? `${tag.icon} ` : ''}${tag.label}</div>
                             <div class="settings-row-sub num">
-                              ${t.dailyMax != null ? `Max ${t.dailyMax}/giorno` : 'Senza limite'}
+                              ${tag.dailyMax != null
+                                ? t(locale, 'settings.tag_max_per_day', { max: tag.dailyMax })
+                                : t(locale, 'settings.tag_no_limit')}
                             </div>
                           </div>
                           <button
                             class="icon-btn"
-                            aria-label="Elimina tag ${t.label}"
-                            onClick=${() => onSaveTags(tagDefs.filter((x) => x.id !== t.id))}
+                            aria-label=${t(locale, 'settings.tag_delete_aria', { label: tag.label })}
+                            onClick=${() => onSaveTags(tagDefs.filter((x) => x.id !== tag.id))}
                           >
                             ${IconTrash(16)}
                           </button>
@@ -484,13 +516,13 @@ export function Settings({
                     )}
                     <form class="settings-sub-form" onSubmit=${addTag}>
                       <div class="grid-2">
-                        <input class="input" placeholder="Nome tag" value=${newTagLabel} onInput=${(e) => setNewTagLabel(e.target.value)} />
+                        <input class="input" placeholder=${t(locale, 'settings.tag_name_placeholder')} value=${newTagLabel} onInput=${(e) => setNewTagLabel(e.target.value)} />
                         <div class="search-input-wrap">
                           <input class="input" style="width:52px;flex:none" placeholder="🏷" value=${newTagIcon} onInput=${(e) => setNewTagIcon(e.target.value)} />
-                          <input class="input num" inputmode="numeric" placeholder="Max/g" value=${newTagMax} onInput=${(e) => setNewTagMax(e.target.value)} />
+                          <input class="input num" inputmode="numeric" placeholder=${t(locale, 'settings.tag_max_placeholder')} value=${newTagMax} onInput=${(e) => setNewTagMax(e.target.value)} />
                         </div>
                       </div>
-                      <button type="submit" class="btn sm full">+ Aggiungi tag</button>
+                      <button type="submit" class="btn sm full">${t(locale, 'settings.add_tag')}</button>
                     </form>
                   </div>
                 `
@@ -505,7 +537,7 @@ export function Settings({
               data-testid="settings-toggle-io"
               onClick=${() => toggleSection('io')}
             >
-              <span>Import / Export JSON</span>
+              <span>${t(locale, 'settings.io_section')}</span>
               <span class="settings-disclosure-right">
                 ${openSection.io ? IconChevronDown(15) : IconChevronRight(15)}
               </span>
@@ -516,7 +548,7 @@ export function Settings({
                   <div class="settings-panel settings-panel-pad">
                     <div class="grid-2">
                       <label class="btn sm" style="position:relative;overflow:hidden">
-                        Carica .json
+                        ${t(locale, 'settings.io_upload')}
                         <input
                           type="file"
                           accept="application/json,.json"
@@ -525,18 +557,18 @@ export function Settings({
                         />
                       </label>
                       <button class="btn sm" onClick=${onExportJson} data-testid="export-json-btn">
-                        Esporta JSON
+                        ${t(locale, 'settings.io_export')}
                       </button>
                     </div>
                     <textarea
                       class="textarea"
-                      placeholder="Oppure incolla qui il JSON profilo..."
+                      placeholder=${t(locale, 'settings.io_placeholder')}
                       value=${importText}
                       onInput=${(e) => setImportText(e.target.value)}
                       data-testid="import-json-textarea"
                     ></textarea>
                     <button class="btn sm primary full" onClick=${handleTextImport} data-testid="import-json-btn">
-                      Importa profilo JSON
+                      ${t(locale, 'settings.io_import')}
                     </button>
                     ${importMsg
                       ? html`<div class=${importMsg.ok ? 'inline-toast' : 'error-box'} data-testid="import-result">
@@ -558,7 +590,7 @@ export function Settings({
                     data-testid="settings-toggle-keys"
                     onClick=${() => toggleSection('keys')}
                   >
-                    <span>Chiavi API (${activeKeys.length})</span>
+                    <span>${t(locale, 'settings.keys_section', { count: activeKeys.length })}</span>
                     <span class="settings-disclosure-right">
                       ${openSection.keys ? IconChevronDown(15) : IconChevronRight(15)}
                     </span>
@@ -570,7 +602,7 @@ export function Settings({
                           ${createdKeyToken
                             ? html`
                                 <div class="settings-sub-form" data-testid="new-api-key-box">
-                                  <div class="settings-row-sub">Copia ora questa chiave: non verrà mostrata di nuovo.</div>
+                                  <div class="settings-row-sub">${t(locale, 'settings.key_copy_once')}</div>
                                   <input
                                     class="input num"
                                     readonly
@@ -580,10 +612,10 @@ export function Settings({
                                   />
                                   <div class="grid-2">
                                     <button type="button" class="btn sm primary" onClick=${handleCopyToken}>
-                                      ${copiedKey ? 'Copiata' : 'Copia'}
+                                      ${copiedKey ? t(locale, 'common.copied') : t(locale, 'common.copy')}
                                     </button>
                                     <button type="button" class="btn sm" onClick=${() => setCreatedKeyToken(null)}>
-                                      Chiudi
+                                      ${t(locale, 'common.close')}
                                     </button>
                                   </div>
                                 </div>
@@ -596,7 +628,9 @@ export function Settings({
                                 <div class="settings-row-info">
                                   <div class="settings-row-title">${k.label}</div>
                                   <div class="settings-row-sub num">
-                                    ${k.key_prefix}…${k.last_used_at ? ` · usata ${new Date(k.last_used_at).toLocaleDateString('it-IT')}` : ' · mai usata'}
+                                    ${k.key_prefix}…${k.last_used_at
+                                      ? t(locale, 'settings.key_used_on', { date: new Date(k.last_used_at).toLocaleDateString(intlDateLocale) })
+                                      : t(locale, 'settings.key_never_used')}
                                   </div>
                                 </div>
                                 <button
@@ -605,7 +639,7 @@ export function Settings({
                                   data-testid="revoke-key-${k.id}"
                                   onClick=${() => onRevokeApiKey && onRevokeApiKey(k.id)}
                                 >
-                                  Revoca
+                                  ${t(locale, 'settings.key_revoke')}
                                 </button>
                               </div>
                             `
@@ -614,14 +648,14 @@ export function Settings({
                           <form class="settings-sub-form" onSubmit=${handleCreateKey}>
                             <input
                               class="input"
-                              placeholder="Etichetta chiave (es. Assistente)"
+                              placeholder=${t(locale, 'settings.key_label_placeholder')}
                               value=${newKeyLabel}
                               onInput=${(e) => setNewKeyLabel(e.target.value)}
                               data-testid="api-key-label-input"
                               required
                             />
                             <button type="submit" class="btn sm primary full" data-testid="create-api-key-btn">
-                              + Nuova chiave API
+                              ${t(locale, 'settings.key_create')}
                             </button>
                             ${keyError ? html`<div class="error-box">${keyError}</div>` : null}
                           </form>
@@ -639,20 +673,20 @@ export function Settings({
                 <span class="status-dot ${syncState.authExpired ? 'warn' : syncState.status === 'offline' ? 'off' : ''}"></span>
                 <span>
                   ${syncState.authExpired
-                    ? 'Sessione scaduta (sync in pausa)'
+                    ? t(locale, 'settings.sync_auth_expired')
                     : syncState.status === 'offline'
-                    ? 'Offline'
-                    : 'Sincronizzato'}
-                  ${syncState.pendingCount > 0 ? ` · ${syncState.pendingCount} in coda` : ''}
+                    ? t(locale, 'settings.sync_offline')
+                    : t(locale, 'settings.sync_synced')}
+                  ${syncState.pendingCount > 0 ? t(locale, 'settings.sync_pending_suffix', { count: syncState.pendingCount }) : ''}
                 </span>
               </span>
               ${syncState.userEmail ? html`<span>${syncState.userEmail}</span>` : null}
-              ${appVersion ? html`<span class="app-version-tag">Versione ${appVersion}</span>` : null}
+              ${appVersion ? html`<span class="app-version-tag">${t(locale, 'settings.version_label', { version: appVersion })}</span>` : null}
             </div>
             <div>
               ${syncState.authExpired
-                ? html`<button class="link-btn accent" onClick=${onReauth}>Riautentica</button>`
-                : html`<button class="link-btn accent" onClick=${onManualSync}>Sincronizza ora</button>`}
+                ? html`<button class="link-btn accent" onClick=${onReauth}>${t(locale, 'settings.reauth')}</button>`
+                : html`<button class="link-btn accent" onClick=${onManualSync}>${t(locale, 'settings.sync_now')}</button>`}
             </div>
           </footer>
 
@@ -665,10 +699,10 @@ export function Settings({
                     data-testid="clear-cache-btn"
                     onClick=${onClearCache}
                   >
-                    Svuota cache e aggiorna
+                    ${t(locale, 'settings.clear_cache')}
                   </button>
                   <p class="app-cache-hint">
-                    Aggiorna la grafica dell'app senza toccare i tuoi dati locali.
+                    ${t(locale, 'settings.clear_cache_hint')}
                   </p>
                 </div>
               `

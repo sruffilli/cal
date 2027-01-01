@@ -5,21 +5,30 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  DEFAULT_LOCALE,
   DEFAULT_PREFS,
   DEFAULT_PROFILE,
   FOOD_STATES,
   MEAL_SLOTS,
+  SLOT_ALIASES,
+  SUPPORTED_LOCALES,
   checkMacroSanity,
   computeMacrosForGrams,
   defaultSlotForHour,
   formatUnitLabel,
+  normalizeLangPref,
+  normalizeSlot,
   numFromRaw,
   round0,
   round1,
+  validateDayMeta,
   validateEntry,
   validateFood,
+  validateProfile,
   validateProfileExport,
+  validateTags,
   validateTemplate,
+  validateUserPrefs,
 } from '../src/core/schema.js';
 import {
   DENSITIES_G_PER_ML,
@@ -39,6 +48,13 @@ import {
   scaleTemplateItems,
   summarizeDay,
 } from '../src/core/summary.js';
+import {
+  formatDateLabel,
+  formatDecimal1,
+  formatItemCount,
+  resolveLocale,
+  t,
+} from '../web/i18n/index.js';
 
 const CORE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/core');
 
@@ -54,10 +70,11 @@ describe('core purity invariant', () => {
 
 describe('schema', () => {
   it('exports expected constants and rounding helpers', () => {
-    assert.deepEqual(MEAL_SLOTS, ['colazione', 'pranzo', 'cena', 'spuntini']);
+    assert.deepEqual(MEAL_SLOTS, ['breakfast', 'lunch', 'dinner', 'snacks']);
     assert.deepEqual(FOOD_STATES, ['raw', 'dry', 'cooked', 'ready']);
     assert.equal(DEFAULT_PROFILE.kcal, 2000);
     assert.equal(DEFAULT_PREFS.neutralColors, true);
+    assert.equal(DEFAULT_PREFS.lang, 'auto');
     assert.equal(round0(123.6), 124);
     assert.equal(round0(-0), 0);
     assert.equal(round1(12.34), 12.3);
@@ -94,14 +111,14 @@ describe('schema', () => {
   });
 
   it('maps clock hours to default meal slots', () => {
-    assert.equal(defaultSlotForHour(7), 'colazione');
-    assert.equal(defaultSlotForHour(10.25), 'colazione');
-    assert.equal(defaultSlotForHour(10.5), 'pranzo');
-    assert.equal(defaultSlotForHour(13), 'pranzo');
-    assert.equal(defaultSlotForHour(15), 'spuntini');
-    assert.equal(defaultSlotForHour(18), 'spuntini');
-    assert.equal(defaultSlotForHour(18.5), 'cena');
-    assert.equal(defaultSlotForHour(22), 'cena');
+    assert.equal(defaultSlotForHour(7), 'breakfast');
+    assert.equal(defaultSlotForHour(10.25), 'breakfast');
+    assert.equal(defaultSlotForHour(10.5), 'lunch');
+    assert.equal(defaultSlotForHour(13), 'lunch');
+    assert.equal(defaultSlotForHour(15), 'snacks');
+    assert.equal(defaultSlotForHour(18), 'snacks');
+    assert.equal(defaultSlotForHour(18.5), 'dinner');
+    assert.equal(defaultSlotForHour(22), 'dinner');
   });
 
   it('computes scaled macros preserving nulls on sat_fat and salt', () => {
@@ -189,6 +206,164 @@ describe('schema', () => {
     });
     assert.equal(px.ok, true);
     assert.equal(validateProfileExport({ version: 2 }).ok, false);
+  });
+
+  it('normalizes legacy IT slot aliases and rejects invalid slots across validators', () => {
+    assert.deepEqual(SUPPORTED_LOCALES, ['en', 'it']);
+    assert.equal(DEFAULT_LOCALE, 'en');
+    assert.equal(SLOT_ALIASES.colazione, 'breakfast');
+    assert.equal(SLOT_ALIASES.pranzo, 'lunch');
+    assert.equal(SLOT_ALIASES.cena, 'dinner');
+    assert.equal(SLOT_ALIASES.spuntini, 'snacks');
+
+    assert.equal(normalizeSlot('  COLAZIONE '), 'breakfast');
+    assert.equal(normalizeSlot('Pranzo'), 'lunch');
+    assert.equal(normalizeSlot('cena'), 'dinner');
+    assert.equal(normalizeSlot('spuntini'), 'snacks');
+    assert.equal(normalizeSlot('breakfast'), 'breakfast');
+    assert.equal(normalizeSlot('brunch'), null);
+    assert.equal(normalizeSlot(''), null);
+    assert.equal(normalizeSlot(null), null);
+    assert.equal(normalizeSlot(42), null);
+
+    assert.equal(normalizeLangPref('IT'), 'it');
+    assert.equal(normalizeLangPref(' en '), 'en');
+    assert.equal(normalizeLangPref('auto'), 'auto');
+    assert.equal(normalizeLangPref('fr'), 'auto');
+    assert.equal(normalizeLangPref(null), 'auto');
+
+    const entryIt = validateEntry({
+      id: 'e-it',
+      day: '2026-05-01',
+      slot: 'spuntini',
+      name: 'Mela',
+      kcal: 90,
+      carbs: 22,
+      protein: 0.5,
+      fat: 0.2,
+    });
+    assert.equal(entryIt.ok, true);
+    assert.equal(entryIt.entry.slot, 'snacks');
+
+    assert.equal(
+      validateEntry({
+        id: 'e-bad-slot',
+        day: '2026-05-01',
+        slot: 'midnight',
+        name: 'X',
+        kcal: 10,
+        carbs: 1,
+        protein: 1,
+        fat: 0,
+      }).ok,
+      false,
+    );
+
+    const tplIt = validateTemplate({
+      id: 't-it',
+      name: 'Cena leggera',
+      default_slot: 'CENA',
+      items: [{ name: 'Pollo', grams: 150, kcal: 165, carbs: 0, protein: 35, fat: 2 }],
+    });
+    assert.equal(tplIt.ok, true);
+    assert.equal(tplIt.template.default_slot, 'dinner');
+
+    assert.equal(
+      validateTemplate({
+        id: 't-bad',
+        name: 'Bad',
+        default_slot: 'brunch',
+        items: [],
+      }).ok,
+      false,
+    );
+
+    const pxBad = validateProfileExport({
+      version: 1,
+      templates: [{ id: 't-bad', name: 'Bad', default_slot: 'invalid', items: [] }],
+    });
+    assert.equal(pxBad.ok, false);
+    assert.ok(pxBad.errors.some((e) => e.includes('invalid default_slot')));
+  });
+
+  it('rejects mixed malformed numbers, negatives, NaN, and wrong versions strictly', () => {
+    assert.equal(numFromRaw('1.234,5'), 1234.5);
+    assert.equal(numFromRaw('1,234.5'), 1234.5);
+    assert.equal(numFromRaw('1 234,5'), 1234.5);
+    assert.equal(numFromRaw('1,234,567'), 1234567);
+    assert.equal(numFromRaw('None'), null);
+    assert.equal(numFromRaw(Infinity), null);
+    assert.equal(numFromRaw(-Infinity), null);
+    assert.equal(numFromRaw(NaN), null);
+    assert.equal(numFromRaw({ value: 1 }), null);
+    assert.equal(numFromRaw([1]), null);
+    assert.equal(numFromRaw(true), null);
+    assert.equal(numFromRaw(Symbol('x')), null);
+
+    assert.equal(round0(NaN), 0);
+    assert.equal(round1(Infinity), 0);
+    assert.equal(defaultSlotForHour(NaN), 'lunch');
+    assert.equal(formatUnitLabel(null, null), '');
+    assert.equal(formatUnitLabel(100, '100 ml'), '100ml');
+
+    assert.equal(checkMacroSanity({ kcal: null, carbs: 10, protein: 10, fat: 1 }).ok, false);
+    assert.ok(checkMacroSanity({ kcal: null, carbs: 10, protein: 10, fat: 1 }).warnings.includes('missing_macro'));
+    assert.ok(checkMacroSanity({ kcal: 100, carbs: -1, protein: 10, fat: 1 }).warnings.includes('negative_value'));
+
+    assert.equal(validateFood(null).ok, false);
+    assert.equal(validateFood({
+      id: 'f-neg', name: 'Bad', source: 'invalid', state: 'invalid', per_unit: '200g',
+      kcal: -5, carbs: NaN, protein: -1, fat: -1, sat_fat: -1, salt: -1,
+      servings: [{ label: '', grams: 0 }, null],
+      last_grams: 0, use_count: -1, updated_at: 'bad', deleted_at: 'bad',
+    }).ok, false);
+    assert.equal(validateFood({ id: 'f-srv', name: 'Bad', kcal: 10, carbs: 1, protein: 1, fat: 0, servings: 'nope' }).ok, false);
+
+    assert.equal(validateEntry(null).ok, false);
+    assert.equal(validateEntry({
+      id: '', day: 'bad', slot: 'bad', name: '', grams: -1,
+      kcal: -1, carbs: NaN, protein: -1, fat: -1, sat_fat: -1, salt: -1,
+      updated_at: 'bad', deleted_at: 'bad',
+    }).ok, false);
+
+    assert.equal(validateTemplate(null).ok, false);
+    assert.equal(validateTemplate({ id: '', name: '', items: 'nope', updated_at: 'bad', deleted_at: 'bad' }).ok, false);
+    assert.equal(validateTemplate({
+      id: 't1', name: 'T',
+      items: [null, { name: '', grams: -1, kcal: -1, carbs: -1, protein: -1, fat: -1, sat_fat: -1, salt: -1 }],
+    }).ok, false);
+
+    assert.equal(validateProfile(null).ok, false);
+    assert.equal(validateProfile({
+      id: '', name: '', kcal: -1, protein: -1, carbs: -1, fat: -1,
+      stretch_protein: -1, sort_order: 'bad', updated_at: 'bad', deleted_at: 'bad',
+    }).ok, false);
+
+    assert.equal(validateDayMeta(null).ok, false);
+    assert.equal(validateDayMeta({ day: 'nope', profile_id: '', updated_at: 'bad' }).ok, false);
+    assert.equal(validateDayMeta({ day: '2026-05-01', profile_id: 'p1', updated_at: 123 }).ok, true);
+
+    assert.equal(validateTags('nope').ok, false);
+    assert.equal(validateTags([null, { id: '', label: '', dailyMax: -1 }]).ok, false);
+    assert.equal(validateTags([{ id: 's', label: 'Sweet', icon: '', dailyMax: 2 }]).ok, true);
+
+    assert.equal(validateUserPrefs(null).ok, false);
+    assert.equal(validateUserPrefs({ prefs: { lang: 'it' }, tags: 'bad', updated_at: 'bad' }).ok, false);
+    const up = validateUserPrefs({ prefs: { lang: 'it', proteinFirst: true }, tags: [], updated_at: 42 });
+    assert.equal(up.ok, true);
+    assert.equal(up.user_prefs.prefs.lang, 'it');
+
+    assert.equal(validateProfileExport(null).ok, false);
+    assert.equal(validateProfileExport({
+      version: 99, exported_at: 'bad', tags: 'bad',
+      profiles: 'bad', foods: 'bad', templates: 'bad',
+    }).ok, false);
+    assert.equal(validateProfileExport({
+      version: 1,
+      profiles: [{}],
+      foods: [{}],
+      templates: [{}],
+    }).ok, false);
   });
 });
 
@@ -301,6 +476,97 @@ describe('parser', () => {
     const pasta = { name: 'Pasta di semola', per_unit: '100g', servings: [] };
     assert.equal(resolveGrams(pasta, 120, null).grams, 120);
   });
+
+  it('parses EN+IT units (tbsp/tsp/cup/slice), trailing qty, fractions, and quick-add variants', () => {
+    assert.deepEqual(parseOmniboxInput(''), { mode: 'search', query: '', amount: null, unit: null, rawInput: '' });
+    assert.deepEqual(parseOmniboxInput(null), { mode: 'search', query: '', amount: null, unit: null, rawInput: '' });
+    assert.deepEqual(parseOmniboxInput('pasta 120g'), { mode: 'search', query: 'pasta', amount: 120, unit: 'g', rawInput: 'pasta 120g' });
+    assert.deepEqual(parseOmniboxInput('olio 1 tbsp'), { mode: 'search', query: 'olio', amount: 1, unit: 'tbsp', rawInput: 'olio 1 tbsp' });
+    assert.deepEqual(parseOmniboxInput('miele 2 tsp'), { mode: 'search', query: 'miele', amount: 2, unit: 'tsp', rawInput: 'miele 2 tsp' });
+    assert.deepEqual(parseOmniboxInput('1 cucchiaio olio'), { mode: 'search', query: 'olio', amount: 1, unit: 'tbsp', rawInput: '1 cucchiaio olio' });
+    assert.deepEqual(parseOmniboxInput('2 cucchiaini miele'), { mode: 'search', query: 'miele', amount: 2, unit: 'tsp', rawInput: '2 cucchiaini miele' });
+
+    const cupEn = parseOmniboxInput('1 cup milk');
+    assert.equal(cupEn.unit, 'serving');
+    assert.equal(cupEn.servingLabel, 'cup');
+    assert.equal(cupEn.query, 'milk');
+
+    const tazzaIt = parseOmniboxInput('1 tazza latte');
+    assert.equal(tazzaIt.unit, 'serving');
+    assert.equal(tazzaIt.servingLabel, 'tazza');
+    assert.equal(tazzaIt.query, 'latte');
+
+    const sliceIt = parseOmniboxInput('2 fette pane');
+    assert.equal(sliceIt.unit, 'serving');
+    assert.equal(sliceIt.servingLabel, 'fette');
+    assert.equal(sliceIt.query, 'pane');
+
+    const sliceEn = parseOmniboxInput('2 slice bread');
+    assert.equal(sliceEn.mode, 'search');
+    assert.equal(sliceEn.amount, 2);
+    assert.equal(sliceEn.unit, 'serving');
+    assert.equal(sliceEn.servingLabel, 'slice');
+    assert.equal(sliceEn.query, 'bread');
+
+    const trailNoUnit = parseOmniboxInput('pasta 120');
+    assert.equal(trailNoUnit.query, 'pasta');
+    assert.equal(trailNoUnit.amount, 120);
+    assert.equal(trailNoUnit.unit, null);
+
+    const frac = parseOmniboxInput('½ cup oats');
+    assert.equal(frac.amount, 0.5);
+    assert.equal(frac.servingLabel, 'cup');
+
+    const slashFrac = parseOmniboxInput('1/2 tbsp oil');
+    assert.equal(slashFrac.amount, 0.5);
+    assert.equal(slashFrac.unit, 'tbsp');
+
+    assert.equal(parseOmniboxInput('1/0 pasta').mode, 'search');
+    assert.equal(parseOmniboxInput('2 widget').unit, null);
+
+    const trailCup = parseOmniboxInput('latte 1 tazza');
+    assert.equal(trailCup.unit, 'serving');
+    assert.equal(trailCup.servingLabel, 'tazza');
+
+    const qaFull = parseOmniboxInput('+450 kcal 20pro 30carb 10fat lunch');
+    assert.deepEqual(qaFull, { mode: 'quick_add', kcal: 450, protein: 20, carbs: 30, fat: 10, label: 'lunch' });
+    assert.equal(parseOmniboxInput('+abc').mode, 'search');
+    assert.equal(parseOmniboxInput('just words').amount, null);
+  });
+
+  it('exercises resolveGrams serving-label, density, piece-weight, and fallback hierarchy', () => {
+    const milk100ml = { name: 'Milk', per_unit: '100ml', servings: [] };
+    assert.deepEqual(resolveGrams(milk100ml, 2, 'tbsp'), { grams: 30, unit_label: '2 cucchiai' });
+    assert.deepEqual(resolveGrams(milk100ml, 1, 'tsp'), { grams: 5, unit_label: '1 cucchiaino' });
+    assert.deepEqual(resolveGrams(milk100ml, 1, 'serving', 'cup'), { grams: 240, unit_label: '1 cup' });
+
+    const oil100g = { name: 'Olive oil', per_unit: '100g', servings: [] };
+    assert.equal(resolveGrams(oil100g, 10, 'ml').grams, 9.1);
+    assert.equal(resolveGrams(oil100g, 2, 'tbsp').unit_label, '2 cucchiai');
+    assert.equal(resolveGrams(oil100g, 1, 'tsp').unit_label, '1 cucchiaino');
+    assert.equal(resolveGrams(oil100g, 1, 'tbsp').unit_label, '1 cucchiaio');
+    assert.equal(resolveGrams(oil100g, 2, 'tsp').unit_label, '2 cucchiaini');
+
+    const water100g = { name: 'Unknown liquid', per_unit: '100g', servings: [] };
+    assert.equal(resolveGrams(water100g, 1, 'serving', 'cup').grams, 240);
+
+    const bread = { name: 'Bread', per_unit: '100g', servings: [{ label: '2 fette', grams: 70 }] };
+    assert.deepEqual(resolveGrams(bread, 1, 'serving', 'fetta'), { grams: 35, unit_label: '1 fette' });
+
+    const fallbackPiece = { name: 'Apple', per_unit: '100g', servings: [] };
+    assert.equal(resolveGrams(fallbackPiece, 2, 'pz').grams, 364);
+    assert.equal(resolveGrams({ name: 'Toast', per_unit: '100g', servings: [] }, 1, 'serving', 'fetta').grams, 35);
+
+    const fallbackServings = { name: 'Protein bar', per_unit: '100g', servings: [{ label: '1 bar', grams: 60 }] };
+    assert.equal(resolveGrams(fallbackServings, 2, 'pz').grams, 120);
+    assert.equal(resolveGrams(fallbackServings, 2, 'serving', 'pack').grams, 120);
+
+    const fallbackBare = { name: 'Custom item', per_unit: '100g', servings: [], last_grams: 80 };
+    assert.equal(resolveGrams(fallbackBare, 0, null).grams, 80);
+    assert.equal(resolveGrams(fallbackBare, 3, 'pz').grams, 3);
+    assert.equal(resolveGrams(fallbackBare, 3, 'serving', 'pack').grams, 3);
+    assert.equal(resolveGrams({ name: 'Bare', per_unit: '100g', servings: [] }, null, null).grams, 100);
+  });
 });
 
 describe('search', () => {
@@ -347,13 +613,78 @@ describe('search', () => {
 
     const gPasta = checkCookedGuardrail(pastaDry, 250);
     assert.ok(gPasta?.warn);
+    assert.equal(gPasta.code, 'cooked_pasta_rice');
     assert.equal(gPasta.factor, 0.36);
+    assert.equal(gPasta.grams, 250);
     assert.equal(gPasta.suggestedGrams, 90);
+    assert.equal(gPasta.message, undefined);
 
     const gRice = checkCookedGuardrail(riceDry, 200);
     assert.ok(gRice?.warn);
+    assert.equal(gRice.code, 'cooked_pasta_rice');
     assert.equal(gRice.factor, 0.35);
+    assert.equal(gRice.grams, 200);
     assert.equal(gRice.suggestedGrams, 70);
+
+    // EN dry pasta/rice >= 180g + boundary < 180g + non-pasta/rice dry food
+    const riceEn = { name: 'Basmati rice (dry)', state: 'dry', aliases: ['white rice'] };
+    const gRiceEn = checkCookedGuardrail(riceEn, 180);
+    assert.deepEqual(gRiceEn, {
+      warn: true,
+      code: 'cooked_pasta_rice',
+      factor: 0.35,
+      grams: 180,
+      suggestedGrams: 63,
+    });
+    assert.equal(checkCookedGuardrail(riceEn, 179), null);
+    assert.equal(checkCookedGuardrail({ name: 'Rolled oats', state: 'dry', aliases: [] }, 300), null);
+    assert.equal(checkCookedGuardrail({ name: 'Pasta', state: 'raw', aliases: [] }, 300), null);
+    assert.equal(checkCookedGuardrail(null, 300), null);
+  });
+
+  it('exercises search scoring branches (exact, prefix, alias, extra, miss) and locale natural sort', () => {
+    const personalFoods = [
+      { id: 'exact', name: 'Oat', aliases: [], use_count: 0, deleted_at: null },
+      { id: 'prefix', name: 'Oatmeal', aliases: [], use_count: 0, deleted_at: null },
+      { id: 'word', name: 'Quick Oats', aliases: [], use_count: 0, deleted_at: null },
+      { id: 'alias-word', name: 'Porridge', aliases: ['rolled oat'], use_count: 0, deleted_at: null },
+      { id: 'alias-sub', name: 'Cereal', aliases: ['myoatmeal'], use_count: 0, deleted_at: null },
+      { id: 'extra-word', name: 'Bar', aliases: [], brand: 'OatCo', use_count: 0, deleted_at: null },
+      { id: 'extra-sub', name: 'Snack', aliases: [], category: 'bioat', use_count: 0, deleted_at: null },
+      { id: 'name-sub', name: 'Goat Milk', aliases: [], use_count: 0, deleted_at: null },
+      { id: 'miss', name: 'Apple', aliases: [], use_count: 50, deleted_at: null },
+    ];
+    const res = searchFoods('oat', { personalFoods, limit: 20, personalLimit: 20, locale: 'en' });
+    const ids = res.personal.map((f) => f.id);
+    assert.equal(ids[0], 'exact');
+    assert.ok(ids.includes('alias-word'));
+    assert.ok(ids.includes('alias-sub'));
+    assert.ok(ids.includes('extra-word'));
+    assert.ok(ids.includes('extra-sub'));
+    assert.ok(ids.includes('name-sub'));
+    assert.ok(!ids.includes('miss'));
+
+    const empty = searchFoods('', {
+      personalFoods: [
+        { id: 'p2', name: 'Item 10', use_count: 1, deleted_at: null },
+        { id: 'p1', name: 'Item 2', use_count: 1, deleted_at: null },
+        { id: 'p0', name: 'Item 99', use_count: 5, deleted_at: null },
+      ],
+      locale: 'it',
+    });
+    assert.deepEqual(empty.personal.map((f) => f.id), ['p0', 'p1', 'p2']);
+
+    const aliasPrefix = searchFoods('spag', {
+      baseFoods: [
+        { id: 'a', name: 'Dry noodles', aliases: ['spaghetti'], deleted_at: null },
+        { id: 'b', name: 'Something', aliases: ['my spaghetti'], deleted_at: null },
+      ],
+    });
+    assert.deepEqual(aliasPrefix.base.map((f) => f.id), ['a', 'b']);
+
+    // Multi-token search where one token misses -> excluded
+    const multiMiss = searchFoods('oat banana', { personalFoods });
+    assert.equal(multiMiss.personal.length, 0);
   });
 
   it('uses natural numeric Italian sort and balanced per-section search limits', () => {
@@ -402,9 +733,9 @@ describe('summary', () => {
     assert.equal(s.totals.sat_fat, 5.5);
     assert.equal(s.totals.salt, 1.5);
     assert.equal(s.remaining.kcal, 1100);
-    assert.equal(s.bySlot.colazione.items.length, 1);
-    assert.equal(s.bySlot.pranzo.kcal, 600);
-    assert.equal(s.bySlot.cena.items.length, 0);
+    assert.equal(s.bySlot.breakfast.items.length, 1);
+    assert.equal(s.bySlot.lunch.kcal, 600);
+    assert.equal(s.bySlot.dinner.items.length, 0);
     assert.equal(s.tagCounts.dolce.count, 2);
     assert.equal(s.tagCounts.dolce.exceeded, true);
   });
@@ -475,5 +806,102 @@ describe('summary', () => {
     assert.deepEqual(merged.tags.map((t) => t.id), ['a', 'b']);
     assert.equal(merged.prefs.showSatSalt, true);
     assert.equal(merged.prefs.neutralColors, true);
+
+    // Idempotent second import
+    const merged2 = mergeProfileImport(merged, incoming, 9999);
+    assert.deepEqual(merged2.profiles, merged.profiles);
+    assert.deepEqual(merged2.tags, merged.tags);
+    assert.deepEqual(merged2.prefs, merged.prefs);
+  });
+
+  it('distinguishes tag atMax vs exceeded, handles unknown slots, 7-day cutoff, and foodMap fallback', () => {
+    const entries = [
+      { id: '1', slot: 'breakfast', kcal: 100, carbs: 10, protein: 5, fat: 2, tags: ['sweet', 'sweet', 'ad_hoc'], deleted_at: null },
+      { id: '2', slot: 'unknown_slot', kcal: NaN, carbs: 1, protein: 1, fat: 1, tags: ['extra'], deleted_at: null },
+      { id: '3', slot: 'lunch', kcal: 200, carbs: 20, protein: 10, fat: 5, tags: ['extra'], deleted_at: null },
+    ];
+    const tagDefs = [
+      { id: 'sweet', label: 'Sweet', icon: 'S', dailyMax: 1 },
+      { id: 'extra', label: 'Extra', icon: 'E', dailyMax: 1 },
+    ];
+    const s = summarizeDay(entries, null, tagDefs);
+    assert.equal(s.tagCounts.sweet.count, 1);
+    assert.equal(s.tagCounts.sweet.exceeded, false); // atMax !== exceeded
+    assert.equal(s.tagCounts.extra.count, 2);
+    assert.equal(s.tagCounts.extra.exceeded, true);
+    assert.equal(s.tagCounts.ad_hoc.max, null);
+    assert.equal(s.tagCounts.ad_hoc.exceeded, false);
+    assert.equal(s.bySlot.snacks.items.length, 1); // unknown slot falls back to snacks
+
+    // 7-day boundary: 7 days ago included, 8 days ago excluded, tombstones skipped, invalid inputs return []
+    const hist = [
+      { id: 'd8', day: '2026-04-23', slot: 'breakfast', name: '8d ago', deleted_at: null },
+      { id: 'd7', day: '2026-04-24', slot: 'colazione', name: '7d ago', deleted_at: null },
+      { id: 'd7-del', day: '2026-04-25', slot: 'breakfast', name: 'Deleted', deleted_at: 123 },
+    ];
+    assert.deepEqual(getYesterdaySlotItems(hist, '2026-05-01', 'breakfast').map((e) => e.id), ['d7']);
+    assert.deepEqual(getYesterdaySlotItems(hist, 'bad-date', 'breakfast'), []);
+    assert.deepEqual(getYesterdaySlotItems(hist, '2026-05-01', 'invalid_slot'), []);
+
+    // scaleTemplateItems without foodMap, plain object foodMap, and invalid factor
+    const tpl = {
+      id: 'tpl-obj',
+      items: [
+        { food_id: 'f1', name: 'Oats', grams: 100, unit_label: '1 cup', kcal: 300, carbs: 50, protein: 10, fat: 5, sat_fat: null, salt: null },
+      ],
+    };
+    assert.deepEqual(scaleTemplateItems(null), []);
+    const noMapHalf = scaleTemplateItems(tpl, 0.5, null);
+    assert.equal(noMapHalf[0].kcal, 150);
+    assert.equal(noMapHalf[0].unit_label, null);
+    assert.equal(noMapHalf[0].sat_fat, null);
+    assert.equal(noMapHalf[0].salt, null);
+
+    const objMap = { f1: { per_unit: '100g', kcal: 400, carbs: 60, protein: 12, fat: 8, sat_fat: 1, salt: 0.2 } };
+    const withObjMap = scaleTemplateItems(tpl, 0, objMap); // invalid factor <= 0 defaults to 1
+    assert.equal(withObjMap[0].kcal, 400);
+    assert.equal(withObjMap[0].unit_label, '1 cup');
+  });
+});
+
+describe('web/i18n/index.js pure helpers', () => {
+  it('resolves locales from explicit overrides and navigator language fallbacks', () => {
+    assert.equal(resolveLocale('auto', 'it-IT'), 'it');
+    assert.equal(resolveLocale('auto', 'it'), 'it');
+    assert.equal(resolveLocale('auto', 'en-US'), 'en');
+    assert.equal(resolveLocale('auto', 'fr-FR'), 'en');
+    assert.equal(resolveLocale('en', 'it-IT'), 'en');
+    assert.equal(resolveLocale('it', 'en-US'), 'it');
+    assert.equal(resolveLocale('  IT  ', 'en-US'), 'it');
+    assert.equal(resolveLocale('de', 'it-CH'), 'it');
+    assert.equal(resolveLocale('de', 'fr-FR'), 'en');
+  });
+
+  it('interpolates placeholders, falls back to en, and returns key when missing', () => {
+    assert.equal(t('en', 'slot.breakfast'), 'Breakfast');
+    assert.equal(t('it', 'slot.breakfast'), 'Colazione');
+    assert.equal(t('xx', 'slot.breakfast'), 'Breakfast');
+    assert.equal(t('en', 'oggi.ring_left', { amount: 420, unit: '' }), '420 left');
+    assert.equal(t('it', 'oggi.ring_left', { amount: 15, unit: 'g' }), '15g disp.');
+    assert.equal(t('en', 'omnibox.off_rate_limited', { seconds: null }), 'Too many OFF requests. Retry in s.');
+    assert.equal(t('en', 'nonexistent.key'), 'nonexistent.key');
+  });
+
+  it('formats relative and calendar dates, decimals, and item counts per locale', () => {
+    assert.equal(formatDateLabel('2026-05-01', '2026-05-01', 'en'), 'Today');
+    assert.equal(formatDateLabel('2026-05-01', '2026-05-01', 'it'), 'Oggi');
+    assert.equal(formatDateLabel('2026-04-30', '2026-05-01', 'en'), 'Yesterday');
+    assert.equal(formatDateLabel('2026-04-30', '2026-05-01', 'it'), 'Ieri');
+    assert.equal(formatDateLabel('2026-05-02', '2026-05-01', 'en'), 'Tomorrow');
+    assert.equal(formatDateLabel('2026-05-02', '2026-05-01', 'it'), 'Domani');
+    assert.match(formatDateLabel('2026-05-10', '2026-05-01', 'en'), /10/);
+    assert.match(formatDateLabel('2026-05-10', '2026-05-01', 'it'), /10/);
+
+    assert.equal(formatDecimal1(12.34, 'en'), '12.3');
+    assert.equal(formatDecimal1(12.34, 'it'), '12,3');
+    assert.equal(formatItemCount(1, 'en'), '1 item');
+    assert.equal(formatItemCount(3, 'en'), '3 items');
+    assert.equal(formatItemCount(1, 'it'), '1 voce');
+    assert.equal(formatItemCount(3, 'it'), '3 voci');
   });
 });

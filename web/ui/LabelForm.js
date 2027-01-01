@@ -1,10 +1,11 @@
 // 12-second EU Reg. 1169/2011 Nutrition Label Form.
 // Strict single-column vertical package order inside one borderless inset table:
-//   Energia -> Grassi -> di cui saturi -> Carboidrati -> Proteine -> Sale
-// Sticky 48px "Salva e Aggiungi" footer stays pinned above --kb-offset.
+//   Energy -> Fat -> of which saturates -> Carbs -> Protein -> Salt
+// Sticky 48px "Save and Add" footer stays pinned above --kb-offset.
 
 import { html, useState, useRef, useEffect } from '../vendor/preact.mjs';
 import { numFromRaw, checkMacroSanity, validateFood } from '/core/schema.js';
+import { DEFAULT_LOCALE, t } from '../i18n/index.js';
 import { makeId } from '../sync.js';
 import { IconAlert, IconCheck, IconPlus } from './icons.js';
 
@@ -12,10 +13,12 @@ export function LabelForm({
   slot,
   initialFood = null,
   initialEan = '',
+  locale = DEFAULT_LOCALE,
   onSaveAndLog,
 }) {
   const isOverride = Boolean(initialFood && (initialFood.source === 'off' || initialFood.barcode));
   const hasMeta = Boolean(initialFood?.brand || initialEan || initialFood?.barcode);
+  const defaultServingLabel = t(locale, 'label.serving_label_default');
   const [name, setName] = useState(initialFood?.name || '');
   const [brand, setBrand] = useState(initialFood?.brand || '');
   const [barcode, setBarcode] = useState(initialEan || initialFood?.barcode || '');
@@ -30,7 +33,7 @@ export function LabelForm({
   const [servingGrams, setServingGrams] = useState(
     initialFood?.servings?.[0]?.grams != null ? String(initialFood.servings[0].grams) : ''
   );
-  const [servingLabel, setServingLabel] = useState(initialFood?.servings?.[0]?.label || 'porzione');
+  const [servingLabel, setServingLabel] = useState(initialFood?.servings?.[0]?.label || defaultServingLabel);
   const [errors, setErrors] = useState([]);
 
   const formRef = useRef(null);
@@ -38,11 +41,11 @@ export function LabelForm({
   const kcalRef = useRef(null);
 
   useEffect(() => {
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       if (initialFood?.name) kcalRef.current?.focus();
       else nameRef.current?.focus();
     }, 60);
-    return () => clearTimeout(t);
+    return () => clearTimeout(timer);
   }, []);
 
   function advanceOnEnter(e) {
@@ -77,7 +80,7 @@ export function LabelForm({
     const cleanName = name.trim();
     const sg = numFromRaw(servingGrams);
     const servings =
-      sg != null && sg > 0 ? [{ label: servingLabel.trim() || 'porzione', grams: sg }] : [];
+      sg != null && sg > 0 ? [{ label: servingLabel.trim() || defaultServingLabel, grams: sg }] : [];
     const cleanBarcode = barcode.replace(/\D/g, '') || null;
 
     const candidate = {
@@ -104,15 +107,17 @@ export function LabelForm({
 
     const res = validateFood(candidate);
     if (!res.ok) {
-      setErrors(res.errors || ['Controlla i valori obbligatori.']);
+      setErrors(res.errors || [t(locale, 'label.check_required')]);
       return;
     }
 
     const logGrams = sg != null && sg > 0 ? sg : 100;
-    const logUnitLabel = sg != null && sg > 0 ? servingLabel.trim() || 'porzione' : perUnit;
+    const logUnitLabel = sg != null && sg > 0 ? servingLabel.trim() || defaultServingLabel : perUnit;
     setErrors([]);
     onSaveAndLog(res.food, logGrams, logUnitLabel, slot);
   }
+
+  const opt = t(locale, 'common.optional');
 
   return html`
     <form
@@ -127,7 +132,7 @@ export function LabelForm({
             ${barcode ? html`EAN <strong class="num">${barcode}</strong> · ` : null}
             Reg. EU 1169/2011
           </span>
-          <div class="segmented inline" role="radiogroup" aria-label="Valori per">
+          <div class="segmented inline" role="radiogroup" aria-label=${t(locale, 'label.per_aria')}>
             <button
               type="button"
               role="radio"
@@ -151,14 +156,14 @@ export function LabelForm({
 
         <div class="inset-group">
           <div class="inset-row">
-            <label class="inset-label" for="lf-name">Nome *</label>
+            <label class="inset-label" for="lf-name">${t(locale, 'label.name')}</label>
             <input
               ref=${nameRef}
               id="lf-name"
               data-eu-step="0"
               data-testid="lf-name"
               class="inset-input"
-              placeholder="Es. Yogurt greco"
+              placeholder=${t(locale, 'label.name_placeholder')}
               value=${name}
               onInput=${(e) => setName(e.target.value)}
               onKeyDown=${advanceOnEnter}
@@ -170,22 +175,22 @@ export function LabelForm({
           ${showMeta
             ? html`
                 <div class="inset-row">
-                  <label class="inset-label" for="lf-brand">Marca</label>
+                  <label class="inset-label" for="lf-brand">${t(locale, 'label.brand')}</label>
                   <input
                     id="lf-brand"
                     class="inset-input"
-                    placeholder="opz"
+                    placeholder=${opt}
                     value=${brand}
                     onInput=${(e) => setBrand(e.target.value)}
                   />
                 </div>
                 <div class="inset-row">
-                  <label class="inset-label" for="lf-ean">EAN</label>
+                  <label class="inset-label" for="lf-ean">${t(locale, 'label.ean')}</label>
                   <input
                     id="lf-ean"
                     class="inset-input num"
                     inputmode="numeric"
-                    placeholder="opz"
+                    placeholder=${opt}
                     value=${barcode}
                     onInput=${(e) => setBarcode(e.target.value)}
                   />
@@ -198,14 +203,14 @@ export function LabelForm({
           ? html`
               <button type="button" class="optional-toggle" onClick=${() => setShowMeta(true)}>
                 ${IconPlus(15)}
-                <span>Marca / EAN</span>
+                <span>${t(locale, 'label.meta_toggle')}</span>
               </button>
             `
           : null}
 
         <div class="inset-group">
           <div class="inset-row">
-            <label class="inset-label" for="lf-kcal">Energia (kcal) *</label>
+            <label class="inset-label" for="lf-kcal">${t(locale, 'label.kcal')}</label>
             <input
               ref=${kcalRef}
               id="lf-kcal"
@@ -224,7 +229,7 @@ export function LabelForm({
           </div>
 
           <div class="inset-row">
-            <label class="inset-label" for="lf-fat">Grassi (g) *</label>
+            <label class="inset-label" for="lf-fat">${t(locale, 'label.fat')}</label>
             <input
               id="lf-fat"
               data-eu-step="2"
@@ -242,7 +247,7 @@ export function LabelForm({
           </div>
 
           <div class="inset-row indent">
-            <label class="inset-label" for="lf-sat">di cui saturi (g)</label>
+            <label class="inset-label" for="lf-sat">${t(locale, 'label.sat_fat')}</label>
             <input
               id="lf-sat"
               data-eu-step="3"
@@ -251,7 +256,7 @@ export function LabelForm({
               type="text"
               inputmode="decimal"
               enterkeyhint="next"
-              placeholder="opz"
+              placeholder=${opt}
               value=${satFat}
               onInput=${(e) => setSatFat(e.target.value)}
               onKeyDown=${advanceOnEnter}
@@ -259,7 +264,7 @@ export function LabelForm({
           </div>
 
           <div class="inset-row">
-            <label class="inset-label" for="lf-carbs">Carboidrati (g) *</label>
+            <label class="inset-label" for="lf-carbs">${t(locale, 'label.carbs')}</label>
             <input
               id="lf-carbs"
               data-eu-step="4"
@@ -277,7 +282,7 @@ export function LabelForm({
           </div>
 
           <div class="inset-row">
-            <label class="inset-label" for="lf-protein">Proteine (g) *</label>
+            <label class="inset-label" for="lf-protein">${t(locale, 'label.protein')}</label>
             <input
               id="lf-protein"
               data-eu-step="5"
@@ -295,7 +300,7 @@ export function LabelForm({
           </div>
 
           <div class="inset-row">
-            <label class="inset-label" for="lf-salt">Sale (g)</label>
+            <label class="inset-label" for="lf-salt">${t(locale, 'label.salt')}</label>
             <input
               id="lf-salt"
               data-eu-step="6"
@@ -304,7 +309,7 @@ export function LabelForm({
               type="text"
               inputmode="decimal"
               enterkeyhint="next"
-              placeholder="opz"
+              placeholder=${opt}
               value=${salt}
               onInput=${(e) => setSalt(e.target.value)}
               onKeyDown=${advanceOnEnter}
@@ -314,7 +319,7 @@ export function LabelForm({
 
         <div class="inset-group">
           <div class="inset-row">
-            <label class="inset-label" for="lf-sg">Porzione (g)</label>
+            <label class="inset-label" for="lf-sg">${t(locale, 'label.serving_grams')}</label>
             <input
               id="lf-sg"
               data-eu-step="7"
@@ -323,17 +328,17 @@ export function LabelForm({
               type="text"
               inputmode="decimal"
               enterkeyhint="done"
-              placeholder="es. 150"
+              placeholder=${t(locale, 'label.serving_grams_placeholder')}
               value=${servingGrams}
               onInput=${(e) => setServingGrams(e.target.value)}
             />
           </div>
           <div class="inset-row">
-            <label class="inset-label" for="lf-sl">Nome porzione</label>
+            <label class="inset-label" for="lf-sl">${t(locale, 'label.serving_label')}</label>
             <input
               id="lf-sl"
               class="inset-input"
-              placeholder="vasetto"
+              placeholder=${t(locale, 'label.serving_label_placeholder')}
               value=${servingLabel}
               onInput=${(e) => setServingLabel(e.target.value)}
             />
@@ -343,7 +348,7 @@ export function LabelForm({
         ${!sanity.ok
           ? html`
               <div class="guardrail-pill">
-                <span class="guardrail-text">${IconAlert(14)}<span>Verifica valori: ${sanity.warnings.join(' · ')}</span></span>
+                <span class="guardrail-text">${IconAlert(14)}<span>${t(locale, 'label.verify_values', { warnings: sanity.warnings.join(' · ') })}</span></span>
               </div>
             `
           : null}
@@ -353,7 +358,7 @@ export function LabelForm({
 
       <div class="sheet-footer">
         <button type="submit" class="btn primary tall full" data-testid="lf-submit">
-          <span>Salva e Aggiungi</span>
+          <span>${t(locale, 'label.submit')}</span>
           ${IconCheck(16)}
         </button>
       </div>

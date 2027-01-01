@@ -1,9 +1,10 @@
 // Barcode scanner view inside bottom sheet.
 // Uses Android Chrome native BarcodeDetector + rear camera (torch/zoom),
-// collapses gracefully on camera error with friendly Italian copy + auto-focused EAN input.
+// collapses gracefully on camera error with localized copy + auto-focused EAN input.
 
 import { html, useState, useEffect, useRef } from '../vendor/preact.mjs';
 import { computeMacrosForGrams, round0 } from '/core/schema.js';
+import { DEFAULT_LOCALE, t } from '../i18n/index.js';
 import {
   hasBarcodeDetector,
   createBarcodeDetector,
@@ -13,11 +14,11 @@ import {
 } from '../device.js';
 import { IconAlert, IconBarcode } from './icons.js';
 
-function friendlyCameraError(err) {
+function friendlyCameraError(err, locale) {
   const name = err?.name || '';
   const msg = String(err?.message || '').toLowerCase();
   if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || msg.includes('denied')) {
-    return 'Permesso fotocamera negato — inserisci l\'EAN sotto';
+    return t(locale, 'scanner.cam_denied');
   }
   if (
     name === 'NotFoundError' ||
@@ -25,18 +26,19 @@ function friendlyCameraError(err) {
     msg.includes('requested device not found') ||
     msg.includes('not found')
   ) {
-    return 'Fotocamera non disponibile — inserisci l\'EAN sotto';
+    return t(locale, 'scanner.cam_unavailable');
   }
   if (name === 'NotReadableError' || msg.includes('in use')) {
-    return 'Fotocamera occupata — inserisci l\'EAN sotto';
+    return t(locale, 'scanner.cam_busy');
   }
-  return 'Fotocamera non disponibile — inserisci l\'EAN sotto';
+  return t(locale, 'scanner.cam_unavailable');
 }
 
 export function Scanner({
   slot,
   initialEan = '',
   personalFoods,
+  locale = DEFAULT_LOCALE,
   onLookupBarcode,
   onLogFood,
   onOpenLabelForm,
@@ -49,8 +51,9 @@ export function Scanner({
   const wakeRef = useRef(null);
 
   const [manualEan, setManualEan] = useState(initialEan);
-  const [status, setStatus] = useState('Inquadra il codice a barre');
-  const [camError, setCamError] = useState(null);
+  const [statusMsg, setStatusMsg] = useState({ key: 'scanner.status_aim', vars: null });
+  const [camErrorKey, setCamErrorKey] = useState(null);
+  const [camErrorRaw, setCamErrorRaw] = useState(null);
   const [torchOn, setTorchOn] = useState(false);
   const [zoomOn, setZoomOn] = useState(false);
   const [caps, setCaps] = useState({ torch: false, zoom: false, zoomRange: null });
@@ -69,7 +72,7 @@ export function Scanner({
     setLooking(true);
     setMissEan(null);
     setResult(null);
-    setStatus(`Ricerca EAN ${clean}…`);
+    setStatusMsg({ key: 'scanner.status_searching_ean', vars: { ean: clean } });
 
     vibrate(40);
 
@@ -81,7 +84,7 @@ export function Scanner({
       setSelectedGrams(g);
       setSelectedUnit(ul || '100g');
       setResult({ food: localHit, warnings: [], local: true, ean: clean });
-      setStatus('Trovato nei tuoi alimenti');
+      setStatusMsg({ key: 'scanner.status_found_local', vars: null });
       setLooking(false);
       return;
     }
@@ -94,15 +97,15 @@ export function Scanner({
       setSelectedGrams(g);
       setSelectedUnit(defServing?.label || '100g');
       setResult({ food: res.food, warnings: res.warnings || [], cached: res.cached, ean: clean });
-      setStatus('Prodotto trovato');
+      setStatusMsg({ key: 'scanner.status_found', vars: null });
     } else if (res && res.rateLimited) {
-      setStatus(`Limite richieste OFF. Riprova tra ${res.retryAfterS || 60}s.`);
+      setStatusMsg({ key: 'scanner.status_rate_limited', vars: { seconds: res.retryAfterS || 60 } });
       busyRef.current = false;
     } else if (res && res.authExpired) {
-      setStatus('Sessione scaduta: inserisci da etichetta.');
+      setStatusMsg({ key: 'scanner.status_auth_expired', vars: null });
       setMissEan(clean);
     } else {
-      setStatus('Prodotto non trovato');
+      setStatusMsg({ key: 'scanner.status_not_found', vars: null });
       setMissEan(clean);
     }
   }
@@ -111,7 +114,7 @@ export function Scanner({
     setResult(null);
     setMissEan(null);
     setManualEan('');
-    setStatus('Inquadra il codice a barre');
+    setStatusMsg({ key: 'scanner.status_aim', vars: null });
     busyRef.current = false;
   }
 
@@ -123,7 +126,7 @@ export function Scanner({
       if (!active) return;
       if (!detector) {
         setDetectorReady(false);
-        setCamError('Scansione fotocamera non supportata — inserisci l\'EAN sotto');
+        setCamErrorKey('scanner.cam_unsupported');
         setTimeout(() => eanInputRef.current?.focus(), 60);
         return;
       }
@@ -160,7 +163,7 @@ export function Scanner({
         void tick();
       } catch (err) {
         if (!active) return;
-        setCamError(friendlyCameraError(err));
+        setCamErrorRaw(err);
         setTimeout(() => eanInputRef.current?.focus(), 60);
       }
     }
@@ -208,16 +211,22 @@ export function Scanner({
     }
   }
 
+  const camErrorText = camErrorKey
+    ? t(locale, camErrorKey)
+    : camErrorRaw
+    ? friendlyCameraError(camErrorRaw, locale)
+    : null;
+  const statusText = looking ? t(locale, 'scanner.status_searching') : t(locale, statusMsg.key, statusMsg.vars);
   const preview = result?.food ? computeMacrosForGrams(result.food, Number(selectedGrams) || 100) : null;
 
   return html`
     <div class="sheet-body" data-testid="scanner-view">
-      <div class="camera-box ${camError ? 'collapsed' : ''}">
-        ${camError
+      <div class="camera-box ${camErrorText ? 'collapsed' : ''}">
+        ${camErrorText
           ? html`
               <div class="camera-placeholder">
                 ${IconBarcode(18)}
-                <span>${camError}</span>
+                <span>${camErrorText}</span>
               </div>
             `
           : html`
@@ -226,7 +235,7 @@ export function Scanner({
               <div class="camera-controls">
                 ${caps.torch
                   ? html`<button class="cam-ctl-btn" onClick=${toggleTorch}>
-                      ${torchOn ? 'Torcia ON' : 'Torcia'}
+                      ${torchOn ? t(locale, 'scanner.torch_on') : t(locale, 'scanner.torch')}
                     </button>`
                   : null}
                 ${caps.zoom
@@ -238,11 +247,11 @@ export function Scanner({
             `}
       </div>
 
-      ${!camError || looking || result || missEan
+      ${!camErrorText || looking || result || missEan
         ? html`
             <div class="muted-note" style="text-align:center" data-testid="scanner-status">
-              ${looking ? 'Ricerca prodotto…' : status}
-              ${!detectorReady ? ' · modalità manuale' : ''}
+              ${statusText}
+              ${!detectorReady ? t(locale, 'scanner.manual_mode') : ''}
             </div>
           `
         : null}
@@ -255,14 +264,14 @@ export function Scanner({
                   ${result.food.name}${result.food.brand ? ` · ${result.food.brand}` : ''}
                 </div>
                 <div class="result-meta num">
-                  EAN ${result.ean} · ${round0(preview.kcal)} kcal · P ${round0(preview.protein)}g · C ${round0(preview.carbs)}g · G ${round0(preview.fat)}g
+                  EAN ${result.ean} · ${round0(preview.kcal)} kcal · P ${round0(preview.protein)}g · C ${round0(preview.carbs)}g · ${t(locale, 'settings.macro_f')} ${round0(preview.fat)}g
                 </div>
               </div>
 
               ${(result.warnings || []).length > 0
                 ? html`
                     <div class="guardrail-pill">
-                      <span class="guardrail-text">${IconAlert(14)}<span>Verifica etichetta: ${result.warnings.join(', ')}</span></span>
+                      <span class="guardrail-text">${IconAlert(14)}<span>${t(locale, 'scanner.verify_label', { warnings: result.warnings.join(', ') })}</span></span>
                     </div>
                   `
                 : null}
@@ -303,19 +312,19 @@ export function Scanner({
                     setSelectedGrams(e.target.value);
                     setSelectedUnit('');
                   }}
-                  aria-label="Grammi"
+                  aria-label=${t(locale, 'oggi.grams_label')}
                 />
                 <button class="btn primary" style="flex:1" onClick=${() => confirmAdd(false)} data-testid="scan-confirm-add">
-                  Aggiungi
+                  ${t(locale, 'common.add')}
                 </button>
               </div>
 
               <div class="grid-2">
                 <button class="btn sm" onClick=${() => confirmAdd(true)}>
-                  + Scansiona altro
+                  ${t(locale, 'scanner.scan_another')}
                 </button>
                 <button class="btn sm" onClick=${() => onOpenLabelForm(result.food, result.ean)}>
-                  Correggi etichetta
+                  ${t(locale, 'scanner.fix_label')}
                 </button>
               </div>
             </div>
@@ -325,14 +334,14 @@ export function Scanner({
       ${missEan
         ? html`
             <div class="scan-card" data-testid="scan-miss-card">
-              <div class="result-name num">EAN ${missEan} non trovato</div>
-              <div class="result-meta">Compila l'etichetta una volta (~12s): resta salvata per sempre.</div>
+              <div class="result-name num">${t(locale, 'scanner.miss_title', { ean: missEan })}</div>
+              <div class="result-meta">${t(locale, 'scanner.miss_hint')}</div>
               <button
                 class="btn primary full"
                 onClick=${() => onOpenLabelForm(null, missEan)}
                 data-testid="scan-open-label-form"
               >
-                Nuovo alimento da etichetta EU
+                ${t(locale, 'scanner.new_label_cta')}
               </button>
             </div>
           `
@@ -351,13 +360,13 @@ export function Scanner({
           class="input num"
           type="text"
           inputmode="numeric"
-          placeholder="Inserisci EAN manualmente…"
+          placeholder=${t(locale, 'scanner.manual_placeholder')}
           value=${manualEan}
           onInput=${(e) => setManualEan(e.target.value)}
           data-testid="manual-ean-input"
         />
         <button class="btn primary" type="submit" data-testid="manual-ean-submit">
-          Cerca
+          ${t(locale, 'common.search')}
         </button>
       </form>
     </div>

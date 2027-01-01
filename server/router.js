@@ -2,11 +2,13 @@
 // Zero node:* imports — runs identically on Node.js 24+ and Cloudflare Workers.
 
 import {
+  DEFAULT_LOCALE,
   DEFAULT_PREFS,
   DEFAULT_PROFILE,
-  MEAL_SLOTS,
+  SUPPORTED_LOCALES,
   computeMacrosForGrams,
   defaultSlotForHour,
+  normalizeSlot,
   numFromRaw,
   round0,
   round1,
@@ -86,6 +88,47 @@ function parseBearer(request) {
 function clientIpFromRequest(request, fallbackIp = 'unknown') {
   const cfIp = (request.headers.get('cf-connecting-ip') || '').trim();
   return cfIp || fallbackIp || 'unknown';
+}
+
+function resolveLocale(requestedLang, userPrefs) {
+  if (typeof requestedLang === 'string') {
+    const req = requestedLang.trim().toLowerCase();
+    if (SUPPORTED_LOCALES.includes(req)) return req;
+  }
+  const prefLang = typeof userPrefs?.lang === 'string' ? userPrefs.lang.trim().toLowerCase() : '';
+  if (SUPPORTED_LOCALES.includes(prefLang)) return prefLang;
+  return DEFAULT_LOCALE;
+}
+
+function getBaseFoodsForLocale(ctx, locale) {
+  const byLocale = ctx.baseFoodsByLocale;
+  if (byLocale && typeof byLocale === 'object') {
+    if (Array.isArray(byLocale[locale]) && byLocale[locale].length > 0) return byLocale[locale];
+    if (Array.isArray(byLocale[DEFAULT_LOCALE]) && byLocale[DEFAULT_LOCALE].length > 0) return byLocale[DEFAULT_LOCALE];
+    for (const loc of SUPPORTED_LOCALES) {
+      if (Array.isArray(byLocale[loc]) && byLocale[loc].length > 0) return byLocale[loc];
+    }
+  }
+  return Array.isArray(ctx.baseFoods) ? ctx.baseFoods : [];
+}
+
+function getAllBaseFoods(ctx, preferredLocale) {
+  const byLocale = ctx.baseFoodsByLocale;
+  if (!byLocale || typeof byLocale !== 'object') {
+    return Array.isArray(ctx.baseFoods) ? ctx.baseFoods : [];
+  }
+  const map = new Map();
+  // Load non-preferred locales first, then preferred locale overrides display names.
+  for (const loc of SUPPORTED_LOCALES) {
+    if (loc === preferredLocale) continue;
+    for (const f of Array.isArray(byLocale[loc]) ? byLocale[loc] : []) {
+      if (f && f.id) map.set(f.id, f);
+    }
+  }
+  for (const f of Array.isArray(byLocale[preferredLocale]) ? byLocale[preferredLocale] : []) {
+    if (f && f.id) map.set(f.id, f);
+  }
+  return [...map.values()];
 }
 
 function makeFoodMap(baseFoods, personalFoods = []) {
@@ -215,7 +258,7 @@ async function handleAgentApi(request, url, pathname, ctx) {
     });
   }
 
-  // 2. GET /api/agent/search?q=...&off=0|1&ean=...&limit=...
+  // 2. GET /api/agent/search?q=...&off=0|1&ean=...&limit=...&lang=en|it
   if (pathname === '/api/agent/search' && request.method === 'GET') {
     const ean = (url.searchParams.get('ean') || '').replace(/\D/g, '');
     if (ean) {
@@ -234,23 +277,27 @@ async function handleAgentApi(request, url, pathname, ctx) {
     }
     const includeOff = url.searchParams.get('off') === '1';
     const state = await db.getSyncSince(userEmail, 0);
+    const locale = resolveLocale(url.searchParams.get('lang'), state.user_prefs?.prefs);
+    const localizedBaseFoods = getBaseFoodsForLocale(ctx, locale);
     const local = searchFoods(q, {
       personalFoods: state.foods || [],
-      baseFoods,
+      baseFoods: localizedBaseFoods,
       templates: state.templates || [],
       limit,
+      locale,
     });
 
     let offResults = null;
     let offStatus = null;
     if (includeOff && q.length >= 2) {
-      const offRes = await off.searchProducts(userEmail, q, Math.min(limit, 8));
+      const offRes = await off.searchProducts(userEmail, q, Math.min(limit, 8), locale);
       offStatus = offRes.status;
       offResults = offRes.status === 200 ? offRes.body.results || [] : [];
     }
 
     return jsonResponse({
       query: q,
+      lang: locale,
       personal: local.personal,
       base: local.base,
       templates: local.templates,
@@ -274,8 +321,9 @@ async function handleAgentApi(request, url, pathname, ctx) {
     if (parseDayUtcMs(dayStr) == null) {
       return jsonResponse({ error: 'invalid_day' }, 400);
     }
-    const slot = body?.slot ? String(body.slot).trim() : defaultSlotForHour(new Date(nowMs).getUTCHours());
-    if (!MEAL_SLOTS.includes(slot)) {
+    const rawSlot = body?.slot != null ? String(body.slot).trim() : '';
+    const slot = rawSlot ? normalizeSlot(rawSlot) : defaultSlotForHour(new Date(nowMs).getUTCHours());
+    if (!slot) {
       return jsonResponse({ error: 'invalid_slot' }, 400);
     }
     const items = Array.isArray(body?.items) ? body.items : null;
@@ -284,9 +332,10 @@ async function handleAgentApi(request, url, pathname, ctx) {
     }
 
     const state = await db.getSyncSince(userEmail, 0);
+    const locale = resolveLocale(body?.lang, state.user_prefs?.prefs);
     const activeTemplates = (state.templates || []).filter((t) => t && t.deleted_at == null);
     const tplMap = new Map(activeTemplates.map((t) => [t.id, t]));
-    const foodMap = makeFoodMap(baseFoods, state.foods || []);
+    const foodMap = makeFoodMap(getAllBaseFoods(ctx, locale), state.foods || []);
 
     const createdEntries = [];
     const warnings = [];
@@ -298,7 +347,7 @@ async function handleAgentApi(request, url, pathname, ctx) {
         errors.push(`items[${i}] must be an object`);
         continue;
       }
-      const itemSlot = it.slot && MEAL_SLOTS.includes(it.slot) ? it.slot : slot;
+      const itemSlot = (it.slot && normalizeSlot(it.slot)) || slot;
 
       // Case 1: Template expansion
       if (typeof it.template_id === 'string' && it.template_id.trim()) {
@@ -444,8 +493,8 @@ async function handleAgentApi(request, url, pathname, ctx) {
     if (parseDayUtcMs(nextDay) == null) {
       return jsonResponse({ error: 'invalid_day' }, 400);
     }
-    const nextSlot = body?.slot ? String(body.slot).trim() : existing.slot;
-    if (!MEAL_SLOTS.includes(nextSlot)) {
+    const nextSlot = body?.slot != null ? normalizeSlot(String(body.slot).trim()) : existing.slot;
+    if (!nextSlot) {
       return jsonResponse({ error: 'invalid_slot' }, 400);
     }
 
@@ -663,7 +712,13 @@ export async function handleApi(request, ctx) {
     if (!Number.isFinite(limit) || limit < 1 || limit > 10) {
       return jsonResponse({ error: 'invalid_limit' }, 400);
     }
-    const result = await off.searchProducts(user.email, q, limit);
+    let userPrefs = null;
+    if (!body?.lang) {
+      const state = await db.getSyncSince(user.email, 0);
+      userPrefs = state.user_prefs?.prefs || null;
+    }
+    const lang = resolveLocale(body?.lang, userPrefs);
+    const result = await off.searchProducts(user.email, q, limit, lang);
     return jsonResponse(result.body, result.status);
   }
 

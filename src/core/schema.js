@@ -1,14 +1,40 @@
-export const MEAL_SLOTS = ['colazione', 'pranzo', 'cena', 'spuntini'];
+export const MEAL_SLOTS = ['breakfast', 'lunch', 'dinner', 'snacks'];
+export const SLOT_ALIASES = Object.freeze({
+  colazione: 'breakfast',
+  pranzo: 'lunch',
+  cena: 'dinner',
+  spuntini: 'snacks',
+  breakfast: 'breakfast',
+  lunch: 'lunch',
+  dinner: 'dinner',
+  snacks: 'snacks',
+});
 export const FOOD_STATES = ['raw', 'dry', 'cooked', 'ready'];
 export const FOOD_SOURCES = ['base', 'custom', 'off', 'off_override'];
 export const PER_UNITS = ['100g', '100ml'];
+export const SUPPORTED_LOCALES = ['en', 'it'];
+export const DEFAULT_LOCALE = 'en';
 
 export const DEFAULT_PREFS = Object.freeze({
   proteinFirst: false,
   neutralColors: true,
   showSatSalt: false,
   defaultMealByClock: true,
+  lang: 'auto',
 });
+
+export function normalizeSlot(s) {
+  if (typeof s !== 'string') return null;
+  const key = s.trim().toLowerCase();
+  return Object.hasOwn(SLOT_ALIASES, key) ? SLOT_ALIASES[key] : null;
+}
+
+export function normalizeLangPref(val) {
+  if (typeof val !== 'string') return 'auto';
+  const key = val.trim().toLowerCase();
+  if (key === 'auto' || SUPPORTED_LOCALES.includes(key)) return key;
+  return 'auto';
+}
 
 export const DEFAULT_PROFILE = Object.freeze({
   id: 'default',
@@ -88,10 +114,10 @@ export function numFromRaw(val) {
 
 export function defaultSlotForHour(hour) {
   const h = Number.isFinite(hour) ? hour : 12;
-  if (h < 10.5) return 'colazione';
-  if (h < 15) return 'pranzo';
-  if (h < 18.5) return 'spuntini';
-  return 'cena';
+  if (h < 10.5) return 'breakfast';
+  if (h < 15) return 'lunch';
+  if (h < 18.5) return 'snacks';
+  return 'dinner';
 }
 
 export function computeMacrosForGrams(food, grams) {
@@ -291,8 +317,8 @@ export function validateEntry(raw) {
   const day = typeof raw.day === 'string' ? raw.day.trim() : '';
   if (!DAY_RE.test(day)) errors.push('day must be YYYY-MM-DD');
 
-  const slot = raw.slot;
-  if (!MEAL_SLOTS.includes(slot)) errors.push(`invalid slot: ${slot}`);
+  const slot = normalizeSlot(raw.slot);
+  if (!slot) errors.push(`invalid slot: ${raw.slot}`);
 
   const name = typeof raw.name === 'string' ? raw.name.trim() : '';
   if (!name) errors.push('name is required');
@@ -375,10 +401,11 @@ export function validateTemplate(raw) {
 
   let defaultSlot = null;
   if (raw.default_slot != null && raw.default_slot !== '') {
-    if (!MEAL_SLOTS.includes(raw.default_slot)) {
+    const normalized = normalizeSlot(raw.default_slot);
+    if (!normalized) {
       errors.push(`invalid default_slot: ${raw.default_slot}`);
     } else {
-      defaultSlot = raw.default_slot;
+      defaultSlot = normalized;
     }
   }
 
@@ -567,6 +594,7 @@ export function validateUserPrefs(raw) {
     neutralColors: Boolean(p.neutralColors ?? DEFAULT_PREFS.neutralColors),
     showSatSalt: Boolean(p.showSatSalt ?? DEFAULT_PREFS.showSatSalt),
     defaultMealByClock: Boolean(p.defaultMealByClock ?? DEFAULT_PREFS.defaultMealByClock),
+    lang: normalizeLangPref(p.lang ?? DEFAULT_PREFS.lang),
   };
   const tagRes = validateTags(raw.tags);
   if (!tagRes.ok) errors.push(...tagRes.errors);
@@ -595,6 +623,7 @@ export function validateProfileExport(raw) {
           neutralColors: Boolean(raw.prefs.neutralColors ?? DEFAULT_PREFS.neutralColors),
           showSatSalt: Boolean(raw.prefs.showSatSalt ?? DEFAULT_PREFS.showSatSalt),
           defaultMealByClock: Boolean(raw.prefs.defaultMealByClock ?? DEFAULT_PREFS.defaultMealByClock),
+          lang: normalizeLangPref(raw.prefs.lang ?? DEFAULT_PREFS.lang),
         }
       : {}),
   };

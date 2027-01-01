@@ -39,6 +39,7 @@ function createMockAssets() {
     ['/sw.js', { body: '// sw', type: 'application/javascript; charset=utf-8' }],
     ['/manifest.webmanifest', { body: '{"name":"Cal"}', type: 'application/manifest+json' }],
     ['/AGENTS.md', { body: '# Cal Guide', type: 'text/markdown' }],
+    ['/data/base-foods-en.json', { body: '{"version":1,"foods":[]}', type: 'application/json' }],
     ['/data/base-foods-it.json', { body: '{"version":1,"foods":[]}', type: 'application/json' }],
     ['/icons/icon-192.png', { body: 'png', type: 'image/png' }],
     ['/styles.css', { body: 'body{}', type: 'text/css' }],
@@ -301,5 +302,196 @@ describe('Cloudflare Workers + D1 adapter (real worker/index.js)', () => {
     // Revoke key -> 401.
     assert.equal((await call(`/api/keys/${encodeURIComponent(keyRow.id)}`, { method: 'DELETE', headers: { 'Cf-Access-Jwt-Assertion': tokA } })).status, 200);
     assert.equal((await call('/api/agent/context', { headers: agentHeaders })).status, 401);
+  });
+
+  it('covers D1 6-collection sync, LWW tie vs stale, getDays, listApiKeys, profile lookup, cross-tenant 404, rate-limit rollover, bilingual base foods, and fail-closed 500', async () => {
+    const key = generateRsaKey('wkid-2');
+    let fakeNowMs = Date.UTC(2026, 6, 10, 12, 0, 0);
+    const d1 = createSqliteD1();
+    const env = {
+      DB: d1,
+      ASSETS: createMockAssets(),
+      CF_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN,
+      CF_ACCESS_AUD: AUD,
+    };
+    const worker = createWorkerHandler({
+      now: () => fakeNowMs,
+      agentKeyMaxReqs: 3,
+      jwksFetch: async () => ({
+        ok: true,
+        status: 200,
+        async json() { return { keys: [key.jwk] }; },
+      }),
+      offFetch: async () => ({ ok: false, status: 404, headers: new Headers(), async json() { return {}; } }),
+    });
+    const call = (p, init = {}, customEnv = env) => worker.fetch(new Request(`${ORIGIN}${p}`, init), customEnv);
+    const userJwt = (email) => signJwt(
+      { iss: ISSUER, aud: [AUD], exp: Math.floor(fakeNowMs / 1000) + 3600, email, sub: email },
+      key.privateKey,
+      key.kid,
+    );
+    const svcJwt = () => signJwt(
+      { iss: ISSUER, aud: [AUD], exp: Math.floor(fakeNowMs / 1000) + 3600, common_name: 'cal-agent', sub: 'svc' },
+      key.privateKey,
+      key.kid,
+    );
+
+    const tokA = userJwt('alice@example.com');
+    const tokB = userJwt('bob@example.com');
+    const svc = svcJwt();
+
+    // Missing CF Access env fails closed with 500
+    const badEnvRes = await call('/api/health', {}, { DB: d1, ASSETS: createMockAssets() });
+    assert.equal(badEnvRes.status, 500);
+    assert.equal((await badEnvRes.json()).error, 'auth_config_error');
+
+    // Malformed percent-encoding -> 400; missing ASSETS -> 404
+    assert.equal((await call('/%E0%A4%A')).status, 400);
+    assert.equal((await call('/styles.css', {}, { ...env, ASSETS: undefined })).status, 404);
+
+    // Serving /data/base-foods-en.json & /data/base-foods-it.json
+    for (const p of ['/data/base-foods-en.json', '/data/base-foods-it.json']) {
+      const r = await call(p);
+      assert.equal(r.status, 200);
+      assert.equal(r.headers.get('cache-control'), 'private, no-cache');
+      assert.match(r.headers.get('content-type') || '', /application\/json/);
+    }
+
+    // Full 6-collection sync for Alice
+    const syncAll = await (await call('/api/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': tokA },
+      body: JSON.stringify({
+        foods: [{
+          id: 'food:1', name: 'Oats', source: 'custom', state: 'dry', per_unit: '100g',
+          kcal: 370, carbs: 60, protein: 13, fat: 7, sat_fat: 1.2, salt: 0.01,
+          servings: [{ label: '1 cup', grams: 80 }], tags: ['fiber'], updated_at: 2000, deleted_at: null,
+        }],
+        entries: [{
+          id: 'ent:1', day: '2026-07-10', slot: 'colazione', food_id: 'food:1', name: 'Oats', grams: 50,
+          kcal: 185, carbs: 30, protein: 6.5, fat: 3.5, updated_at: 2000, deleted_at: null,
+        }],
+        templates: [{
+          id: 'tpl:1', name: 'Morning Bowl', default_slot: 'colazione',
+          items: [{ food_id: 'food:1', name: 'Oats', grams: 50, kcal: 185, carbs: 30, protein: 6.5, fat: 3.5 }],
+          tags: ['quick'], updated_at: 2000, deleted_at: null,
+        }],
+        profiles: [{
+          id: 'prof:train', name: 'Training', kcal: 2500, protein: 150, carbs: 300, fat: 75,
+          stretch_protein: 170, sort_order: 0, updated_at: 2000, deleted_at: null,
+        }],
+        day_meta: [{ day: '2026-07-10', profile_id: 'prof:train', updated_at: 2000 }],
+        user_prefs: {
+          prefs: { proteinFirst: true, neutralColors: true, showSatSalt: true, defaultMealByClock: true, lang: 'en' },
+          tags: [{ id: 'sweet', label: 'Sweet', icon: '', dailyMax: 1 }],
+          updated_at: 2000,
+        },
+      }),
+    })).json();
+    assert.deepEqual(syncAll.applied, { foods: 1, entries: 1, templates: 1, profiles: 1, day_meta: 1, user_prefs: 1 });
+
+    // LWW tie (updated_at === 2000) MUST win; stale (1999) MUST skip
+    const syncTie = await (await call('/api/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': tokA },
+      body: JSON.stringify({
+        foods: [{
+          id: 'food:1', name: 'Oats Tie Winner', source: 'custom', state: 'dry', per_unit: '100g',
+          kcal: 375, carbs: 61, protein: 13, fat: 7, updated_at: 2000, deleted_at: null,
+        }],
+        entries: [{
+          id: 'ent:1', day: '2026-07-10', slot: 'breakfast', name: 'Oats Stale', grams: 50,
+          kcal: 111, carbs: 10, protein: 5, fat: 1, updated_at: 1999, deleted_at: null,
+        }],
+      }),
+    })).json();
+    assert.equal(syncTie.applied.foods, 1);
+    assert.equal(syncTie.skipped.entries, 1);
+
+    // getSyncSince returns all 6 collections with normalized slots and LWW tie winner
+    const pulled = await (await call('/api/sync?since=0', {
+      headers: { 'Cf-Access-Jwt-Assertion': tokA },
+    })).json();
+    assert.equal(pulled.foods[0].name, 'Oats Tie Winner');
+    assert.equal(pulled.entries[0].slot, 'breakfast');
+    assert.equal(pulled.templates[0].default_slot, 'breakfast');
+    assert.equal(pulled.profiles[0].id, 'prof:train');
+    assert.equal(pulled.day_meta[0].profile_id, 'prof:train');
+    assert.equal(pulled.user_prefs.prefs.lang, 'en');
+    assert.equal(pulled.user_prefs.tags[0].id, 'sweet');
+
+    // Empty sync payload hits 0-stmt branch cleanly
+    const syncEmpty = await (await call('/api/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': tokA },
+      body: '{}',
+    })).json();
+    assert.equal(syncEmpty.applied.foods, 0);
+
+    // D1 getDays()
+    const days = await (await call('/api/days?from=2026-07-10&to=2026-07-10', {
+      headers: { 'Cf-Access-Jwt-Assertion': tokA },
+    })).json();
+    assert.equal(days.days.length, 1);
+    assert.equal(days.days[0].profile_id, 'prof:train');
+    assert.equal(days.days[0].by_slot.breakfast.kcal, 185);
+
+    // Create API keys for Alice and Bob, verify listApiKeys() omits key_hash
+    const { token: tokKeyA } = await (await call('/api/keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': tokA },
+      body: JSON.stringify({ label: 'Alice Worker Key' }),
+    })).json();
+    const { token: tokKeyB } = await (await call('/api/keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': tokB },
+      body: JSON.stringify({ label: 'Bob Worker Key' }),
+    })).json();
+    const keysList = await (await call('/api/keys', { headers: { 'Cf-Access-Jwt-Assertion': tokA } })).json();
+    assert.equal(keysList.keys.length, 1);
+    assert.equal(keysList.keys[0].key_hash, undefined);
+
+    const hAgentA = { 'Cf-Access-Jwt-Assertion': svc, Authorization: `Bearer ${tokKeyA}`, 'Content-Type': 'application/json' };
+    const hAgentB = { 'Cf-Access-Jwt-Assertion': svc, Authorization: `Bearer ${tokKeyB}`, 'Content-Type': 'application/json' };
+
+    // Bilingual POST /api/agent/log resolving base:* in both en and it
+    const logEn = await (await call('/api/agent/log', {
+      method: 'POST',
+      headers: hAgentA,
+      body: JSON.stringify({ day: '2026-07-10', slot: 'lunch', lang: 'en', items: [{ food_id: 'base:pasta-di-semola-cruda', grams: 100 }] }),
+    })).json();
+    const logIt = await (await call('/api/agent/log', {
+      method: 'POST',
+      headers: hAgentA,
+      body: JSON.stringify({ day: '2026-07-10', slot: 'cena', lang: 'it', items: [{ food_id: 'base:pasta-di-semola-cruda', grams: 100 }] }),
+    })).json();
+    assert.equal(logEn.entries[0].kcal, logIt.entries[0].kcal);
+    assert.equal(logIt.slot, 'dinner');
+    assert.notEqual(logEn.entries[0].name, logIt.entries[0].name);
+
+    // PUT /api/agent/day/:day/profile exercises getActiveProfileById() (3rd request for Alice key)
+    const setProf = await call('/api/agent/day/2026-07-10/profile', {
+      method: 'PUT',
+      headers: hAgentA,
+      body: JSON.stringify({ profile_id: 'prof:train' }),
+    });
+    assert.equal(setProf.status, 200);
+
+    // D1 rate_limits window rollover: 4th request hits 429 -> advance fakeNowMs past 60s -> 200!
+    assert.equal((await call('/api/agent/context?day=2026-07-10', { headers: hAgentA })).status, 429);
+    fakeNowMs += 61_000;
+    const afterRollover = await call('/api/agent/context?day=2026-07-10', { headers: hAgentA });
+    assert.equal(afterRollover.status, 200);
+
+    // Cross-tenant PATCH & DELETE -> 404
+    const targetId = logEn.entries[0].id;
+    assert.equal((await call(`/api/agent/entries/${encodeURIComponent(targetId)}`, { method: 'PATCH', headers: hAgentB, body: JSON.stringify({ grams: 80 }) })).status, 404);
+    assert.equal((await call(`/api/agent/entries/${encodeURIComponent(targetId)}`, { method: 'DELETE', headers: hAgentB })).status, 404);
+
+    // Unhandled DB error returns 500 JSON cleanly
+    const brokenDb = { prepare() { throw new Error('db down'); }, async batch() { throw new Error('db down'); } };
+    const errRes = await call('/api/sync?since=0', { headers: { 'Cf-Access-Jwt-Assertion': tokA } }, { ...env, DB: brokenDb });
+    assert.equal(errRes.status, 500);
+    assert.equal((await errRes.json()).error, 'internal_error');
   });
 });

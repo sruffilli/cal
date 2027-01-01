@@ -1,5 +1,6 @@
 // Root Preact application for Cal PWA.
 // Local-first IndexedDB state, non-blocking delta sync, SW registration,
+// live EN/IT locale switching with per-locale base food catalogs,
 // visualViewport keyboard offset handling, and 1-screen + 1-sheet + 1-drawer layout.
 
 import { html, render, useState, useEffect, useMemo, useRef, useCallback } from './vendor/preact.mjs';
@@ -8,20 +9,22 @@ import {
   DEFAULT_PROFILE,
   defaultSlotForHour,
   computeMacrosForGrams,
+  normalizeSlot,
   validateProfileExport,
 } from '/core/schema.js';
 import { summarizeDay, scaleTemplateItems, mergeProfileImport } from '/core/summary.js';
-import { loadSnapshot, putOne, putMany, getMeta, setMeta } from './db.js';
+import { resolveLocale, t } from './i18n/index.js';
+import { loadSnapshot, putOne, putMany, setMeta } from './db.js';
 import { createSyncEngine, makeId } from './sync.js';
 import { requestPersistentStorage } from './device.js';
-import { Oggi, SLOT_LABELS } from './ui/Oggi.js';
+import { Oggi, slotLabel } from './ui/Oggi.js';
 import { Omnibox } from './ui/Omnibox.js';
 import { Scanner } from './ui/Scanner.js';
 import { LabelForm } from './ui/LabelForm.js';
 import { Settings } from './ui/Settings.js';
 import { IconBack, IconClose } from './ui/icons.js';
 
-export const APP_VERSION = 'v6';
+export const APP_VERSION = 'v7';
 
 function localDayString(date = new Date()) {
   const y = date.getFullYear();
@@ -67,11 +70,46 @@ function App() {
   });
   const [apiKeys, setApiKeys] = useState([]);
 
+  const locale = useMemo(
+    () => resolveLocale(prefs.lang, typeof navigator !== 'undefined' ? navigator.language : 'en'),
+    [prefs.lang]
+  );
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+
   const syncRef = useRef(null);
   const navStackRef = useRef([]);
   const navDepthRef = useRef(0);
   const sheetRef = useRef(null);
   sheetRef.current = sheet;
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = locale;
+    }
+    syncRef.current?.setLocale(locale);
+  }, [locale]);
+
+  // Dynamically load bundled base food catalog matching the active locale (cached by SW)
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch(`/data/base-foods-${locale}.json`, { credentials: 'include' });
+        if (res.ok) {
+          const data = await res.json();
+          if (alive && Array.isArray(data.foods)) {
+            setBaseFoods(data.foods);
+          }
+        }
+      } catch {
+        /* offline before first cache */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [locale]);
 
   const applyNavFrame = useCallback((frame) => {
     if (!frame) {
@@ -126,9 +164,20 @@ function App() {
       .filter((p) => !p.deleted_at)
       .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
 
+    // Seamlessly normalize legacy Italian slot IDs from pre-v7 IndexedDB caches
+    const normalizedEntries = (snap.entries || []).map((e) =>
+      e ? { ...e, slot: normalizeSlot(e.slot) || 'snacks' } : e
+    );
+    const normalizedTemplates = (snap.templates || [])
+      .filter((tpl) => !tpl.deleted_at)
+      .map((tpl) => ({
+        ...tpl,
+        default_slot: tpl.default_slot ? (normalizeSlot(tpl.default_slot) || null) : null,
+      }));
+
     setPersonalFoods(snap.foods || []);
-    setEntries(snap.entries || []);
-    setTemplates((snap.templates || []).filter((t) => !t.deleted_at));
+    setEntries(normalizedEntries);
+    setTemplates(normalizedTemplates);
     setDayMetaList(snap.day_meta || []);
 
     if (activeProfiles.length > 0) {
@@ -156,7 +205,7 @@ function App() {
     }, duration);
   }, []);
 
-  // Init: local DB, base foods, sync engine, SW, visualViewport keyboard offset
+  // Init: local DB, sync engine, SW, visualViewport keyboard offset
   useEffect(() => {
     let alive = true;
     const engine = createSyncEngine({
@@ -167,31 +216,20 @@ function App() {
         if (alive) await reloadLocal();
       },
     });
+    engine.setLocale(localeRef.current);
     syncRef.current = engine;
 
-    // Expose read-only test handle for diagnostics/E2E assertions without leaking internals
+    // Read-only test handle for diagnostics/E2E assertions
     window.__calDebug = {
       exportLast: null,
       forceSync: () => engine.syncNow({ force: true }),
       getSyncState: () => engine.getState(),
+      getLocale: () => localeRef.current,
     };
 
     (async () => {
       await reloadLocal();
       void requestPersistentStorage();
-
-      // Load bundled base foods (served cache-first by SW)
-      try {
-        const res = await fetch('/data/base-foods-it.json', { credentials: 'include' });
-        if (res.ok) {
-          const data = await res.json();
-          if (alive && Array.isArray(data.foods)) {
-            setBaseFoods(data.foods);
-          }
-        }
-      } catch {
-        /* offline before first cache */
-      }
 
       await engine.init();
       const me = await engine.checkMe();
@@ -208,8 +246,8 @@ function App() {
     const hadSwController = Boolean('serviceWorker' in navigator && navigator.serviceWorker.controller);
     const onSwControllerChange = () => {
       if (!hadSwController || !alive) return;
-      showGlobalToast('Nuova versione pronta', null, {
-        actionLabel: 'Ricarica',
+      showGlobalToast(t(localeRef.current, 'toast.update_ready'), null, {
+        actionLabel: t(localeRef.current, 'common.reload'),
         onAction: () => window.location.reload(),
         sticky: true,
       });
@@ -232,7 +270,6 @@ function App() {
       updateKb();
     }
 
-    // Normalize ?_r= cache-buster back to '/' and reset history depth on load
     if (typeof window !== 'undefined' && window.history?.replaceState) {
       const hasReloadParam = new URLSearchParams(window.location.search || '').has('_r');
       if (hasReloadParam) {
@@ -321,11 +358,12 @@ function App() {
 
   async function handleLogFood(food, grams, unitLabel, slot, { closeAfter = false } = {}) {
     const now = Date.now();
+    const canonSlot = normalizeSlot(slot) || defaultSlotForHour(new Date().getHours());
     const macros = computeMacrosForGrams(food, grams);
     const entry = {
       id: makeId('ent'),
       day,
-      slot,
+      slot: canonSlot,
       food_id: food.id,
       name: food.name,
       grams,
@@ -343,9 +381,12 @@ function App() {
     };
 
     const shouldShowGlobal = closeAfter || !sheet || sheet.view !== 'omnibox';
-    await persistEntries([entry], `Aggiunto ${food.name} (${Math.round(grams)}g)`, { showGlobal: shouldShowGlobal });
+    await persistEntries(
+      [entry],
+      t(locale, 'toast.added_food', { name: food.name, grams: Math.round(grams) }),
+      { showGlobal: shouldShowGlobal }
+    );
 
-    // Promote/update personal copy for frecency & last_grams (skip mutating base:* id directly)
     if (!String(food.id).startsWith('base:')) {
       await persistFood({
         ...food,
@@ -361,12 +402,13 @@ function App() {
 
   async function handleLogQuickAdd(parsed, slot) {
     const now = Date.now();
+    const canonSlot = normalizeSlot(slot) || defaultSlotForHour(new Date().getHours());
     const entry = {
       id: makeId('ent'),
       day,
-      slot,
+      slot: canonSlot,
       food_id: null,
-      name: parsed.label || 'Aggiunta rapida',
+      name: parsed.label || t(locale, 'omnibox.quick_add_fallback'),
       grams: null,
       unit_label: null,
       kcal: parsed.kcal || 0,
@@ -381,11 +423,18 @@ function App() {
       deleted_at: null,
     };
     const shouldShowGlobal = !sheet || sheet.view !== 'omnibox';
-    await persistEntries([entry], `Aggiunto +${Math.round(entry.kcal)} kcal`, { showGlobal: shouldShowGlobal });
+    await persistEntries(
+      [entry],
+      t(locale, 'toast.added_quick', { kcal: Math.round(entry.kcal) }),
+      { showGlobal: shouldShowGlobal }
+    );
   }
 
   async function handleLogTemplate(template, factor = 1, slotOverride = null) {
-    const targetSlot = slotOverride || template.default_slot || defaultSlotForHour(new Date().getHours());
+    const targetSlot =
+      normalizeSlot(slotOverride) ||
+      normalizeSlot(template.default_slot) ||
+      defaultSlotForHour(new Date().getHours());
     const now = Date.now();
     const drafts = scaleTemplateItems(template, factor, foodMap);
     const created = drafts.map((d) => ({
@@ -401,7 +450,11 @@ function App() {
     if (created.length === 0) return;
     const factorLabel = factor === 0.5 ? '½×' : factor === 2 ? '2×' : '1×';
     const shouldShowGlobal = !sheet || sheet.view !== 'omnibox';
-    await persistEntries(created, `Aggiunto ${template.name} (${factorLabel})`, { showGlobal: shouldShowGlobal });
+    await persistEntries(
+      created,
+      t(locale, 'toast.added_template', { name: template.name, factor: factorLabel }),
+      { showGlobal: shouldShowGlobal }
+    );
   }
 
   async function handleSaveAndLogLabel(food, grams, unitLabel, slot) {
@@ -449,10 +502,10 @@ function App() {
   async function handleDeleteEntry(entry) {
     const now = Date.now();
     await persistEntries([{ ...entry, updated_at: now, deleted_at: now }], null, { showGlobal: false });
-    showGlobalToast(`Eliminato ${entry.name}`, [entry.id]);
+    showGlobalToast(t(locale, 'toast.deleted_entry', { name: entry.name }), [entry.id]);
   }
 
-  async function handleDeleteEntries(ids, label = 'Eliminato pasto') {
+  async function handleDeleteEntries(ids, label = null) {
     if (!ids || ids.length === 0) return;
     const now = Date.now();
     const tombstones = [];
@@ -462,30 +515,32 @@ function App() {
     }
     if (tombstones.length === 0) return;
     await persistEntries(tombstones, null, { showGlobal: false });
-    showGlobalToast(label, ids);
+    showGlobalToast(label || t(locale, 'toast.deleted_meal'), ids);
   }
 
   async function handleCopyYesterday(slot, yItems) {
     const now = Date.now();
+    const canonSlot = normalizeSlot(slot) || 'snacks';
     const clones = yItems.map((item) => ({
       ...item,
       id: makeId('ent'),
       day,
-      slot,
+      slot: canonSlot,
       updated_at: now,
       deleted_at: null,
     }));
-    await persistEntries(clones, `Copiato ${SLOT_LABELS[slot]} da ieri`);
+    await persistEntries(clones, t(locale, 'toast.copied_yesterday', { slot: slotLabel(locale, canonSlot) }));
   }
 
   async function handleSaveSlotTemplate(slot, name) {
-    const slotItems = summary.bySlot[slot]?.items || [];
+    const canonSlot = normalizeSlot(slot) || 'snacks';
+    const slotItems = summary.bySlot[canonSlot]?.items || [];
     if (slotItems.length === 0) return;
     const now = Date.now();
     const tpl = {
       id: makeId('tpl'),
       name,
-      default_slot: slot,
+      default_slot: canonSlot,
       items: slotItems.map((i) => ({
         food_id: i.food_id,
         name: i.name,
@@ -506,7 +561,7 @@ function App() {
     setTemplates((prev) => [...prev, tpl]);
     await putOne('templates', tpl);
     await syncRef.current.enqueue('templates', tpl);
-    showGlobalToast(`Salvato pasto "${name}"`);
+    showGlobalToast(t(locale, 'toast.saved_template', { name }));
   }
 
   async function handleSelectProfile(profileId) {
@@ -539,7 +594,7 @@ function App() {
   async function handleDeleteTemplate(tpl) {
     const now = Date.now();
     const tomb = { ...tpl, updated_at: now, deleted_at: now };
-    setTemplates((prev) => prev.filter((t) => t.id !== tpl.id));
+    setTemplates((prev) => prev.filter((x) => x.id !== tpl.id));
     await putOne('templates', tomb);
     await syncRef.current.enqueue('templates', tomb);
   }
@@ -557,11 +612,14 @@ function App() {
     try {
       parsed = JSON.parse(rawText);
     } catch {
-      return { ok: false, message: 'JSON non valido.' };
+      return { ok: false, message: t(locale, 'toast.import_invalid_json') };
     }
     const validation = validateProfileExport(parsed);
     if (!validation.ok) {
-      return { ok: false, message: `Formato non valido: ${(validation.errors || []).join(', ')}` };
+      return {
+        ok: false,
+        message: t(locale, 'toast.import_invalid_format', { errors: (validation.errors || []).join(', ') }),
+      };
     }
 
     const now = Date.now();
@@ -574,9 +632,8 @@ function App() {
     };
     const merged = mergeProfileImport(current, validation.data, now);
 
-    // Apply synchronously to state and persist async
     const nextProfiles = (merged.profiles || []).filter((p) => !p.deleted_at);
-    const nextTemplates = (merged.templates || []).filter((t) => !t.deleted_at);
+    const nextTemplates = (merged.templates || []).filter((tpl) => !tpl.deleted_at);
     const nextFoods = merged.foods || [];
     const nextTags = merged.tags || [];
     const nextPrefs = { ...DEFAULT_PREFS, ...(merged.prefs || {}) };
@@ -596,9 +653,9 @@ function App() {
         await putOne('profiles', p);
         ops.push({ kind: 'profiles', record: p });
       }
-      for (const t of merged.templates || []) {
-        await putOne('templates', t);
-        ops.push({ kind: 'templates', record: t });
+      for (const tpl of merged.templates || []) {
+        await putOne('templates', tpl);
+        ops.push({ kind: 'templates', record: tpl });
       }
       for (const f of merged.foods || []) {
         await putOne('foods', f);
@@ -610,9 +667,14 @@ function App() {
       await syncRef.current.enqueueBatch(ops);
     })();
 
+    const nextLocale = resolveLocale(nextPrefs.lang, typeof navigator !== 'undefined' ? navigator.language : 'en');
     return {
       ok: true,
-      message: `Importato: ${nextProfiles.length} profili, ${nextTemplates.length} pasti, ${nextTags.length} tag.`,
+      message: t(nextLocale, 'toast.import_ok', {
+        profiles: nextProfiles.length,
+        templates: nextTemplates.length,
+        tags: nextTags.length,
+      }),
     };
   }
 
@@ -641,11 +703,10 @@ function App() {
     } catch {
       /* headless download fallback still keeps __calDebug.exportLast */
     }
-    showGlobalToast('Profilo JSON esportato');
+    showGlobalToast(t(locale, 'toast.exported_json'));
   }
 
   function handleReauth() {
-    // Full top-level navigation lets Cloudflare Access re-authenticate cleanly
     window.location.href = '/';
   }
 
@@ -666,12 +727,11 @@ function App() {
     } catch {
       /* ignore SW unregister failures */
     }
-    // Never touch IndexedDB (cal-db) — local data and outbox stay intact.
     window.location.replace(`/?_r=${Date.now()}`);
   }
 
   function openOmnibox(slotOverride = null, initialQuery = '', autoFocus = true) {
-    const targetSlot = slotOverride || defaultSlotForHour(new Date().getHours());
+    const targetSlot = normalizeSlot(slotOverride) || defaultSlotForHour(new Date().getHours());
     setLastAddedToast(null);
     pushNavFrame({
       kind: 'sheet',
@@ -713,7 +773,7 @@ function App() {
   async function handleRevokeApiKey(id) {
     await syncRef.current.revokeApiKey(id);
     await refreshApiKeys();
-    showGlobalToast('Chiave API revocata');
+    showGlobalToast(t(locale, 'toast.key_revoked'));
   }
 
   function openSettings() {
@@ -722,9 +782,10 @@ function App() {
   }
 
   function updateCurrentSheetSlot(nextSlot) {
+    const canonSlot = normalizeSlot(nextSlot) || nextSlot;
     setSheet((cur) => {
       if (!cur) return cur;
-      const updated = { ...cur, slot: nextSlot };
+      const updated = { ...cur, slot: canonSlot };
       if (navDepthRef.current > 0) {
         const top = navStackRef.current[navDepthRef.current - 1];
         if (top && top.kind === 'sheet') {
@@ -748,7 +809,7 @@ function App() {
     const res = await syncRef.current.syncNow({ force: true });
     if (res.ok) {
       await reloadLocal();
-      showGlobalToast('Sincronizzato');
+      showGlobalToast(t(locale, 'toast.synced'));
     }
   }
 
@@ -767,6 +828,7 @@ function App() {
       prefs=${prefs}
       tagDefs=${tagDefs}
       syncState=${syncState}
+      locale=${locale}
       onSyncTap=${handleSyncTap}
       onOpenSettings=${openSettings}
       onOpenOmnibox=${(s, opts) => openOmnibox(s, '', opts?.autoFocus !== false)}
@@ -795,7 +857,7 @@ function App() {
                         <button
                           class="icon-btn"
                           onClick=${stepBackOverlay}
-                          aria-label="Indietro"
+                          aria-label=${t(locale, 'common.back')}
                         >
                           ${IconBack(18)}
                         </button>
@@ -803,13 +865,13 @@ function App() {
                     : null}
                   <span class="sheet-title">
                     ${sheet.view === 'omnibox'
-                      ? 'Aggiungi'
+                      ? t(locale, 'omnibox.title')
                       : sheet.view === 'scanner'
-                      ? `Scansiona · ${SLOT_LABELS[sheet.slot] || ''}`
-                      : 'Nuovo alimento da etichetta'}
+                      ? t(locale, 'scanner.title', { slot: slotLabel(locale, sheet.slot) })
+                      : t(locale, 'label.title')}
                   </span>
                 </div>
-                <button class="icon-btn" onClick=${closeAllOverlays} aria-label="Chiudi">
+                <button class="icon-btn" onClick=${closeAllOverlays} aria-label=${t(locale, 'common.close')} data-testid="sheet-close-btn">
                   ${IconClose(18)}
                 </button>
               </div>
@@ -825,12 +887,13 @@ function App() {
                       baseFoods=${baseFoods}
                       templates=${templates}
                       allEntries=${entries}
+                      locale=${locale}
                       onLogFood=${handleLogFood}
                       onLogQuickAdd=${handleLogQuickAdd}
                       onLogTemplate=${handleLogTemplate}
                       onOpenScanner=${openScanner}
                       onOpenLabelForm=${(f) => openLabelForm(f, f?.barcode || '')}
-                      onSearchOff=${(q) => syncRef.current.searchOff(q)}
+                      onSearchOff=${(q) => syncRef.current.searchOff(q, 8, locale)}
                       onUndoLast=${() => lastAddedToast && handleUndoIds(lastAddedToast.ids)}
                       lastAddedToast=${lastAddedToast}
                     />
@@ -843,6 +906,7 @@ function App() {
                       slot=${sheet.slot}
                       initialEan=${sheet.initialEan || ''}
                       personalFoods=${personalFoods}
+                      locale=${locale}
                       onLookupBarcode=${(ean) => syncRef.current.lookupBarcode(ean)}
                       onLogFood=${handleLogFood}
                       onOpenLabelForm=${(f, ean) => openLabelForm(f, ean || '')}
@@ -856,6 +920,7 @@ function App() {
                       slot=${sheet.slot}
                       initialFood=${sheet.initialFood}
                       initialEan=${sheet.initialEan || ''}
+                      locale=${locale}
                       onSaveAndLog=${handleSaveAndLogLabel}
                     />
                   `
@@ -873,12 +938,13 @@ function App() {
             prefs=${prefs}
             tagDefs=${tagDefs}
             syncState=${syncState}
+            locale=${locale}
             onSaveProfile=${handleSaveProfile}
             onDeleteProfile=${handleDeleteProfile}
             onLogTemplate=${handleLogTemplate}
             onDeleteTemplate=${handleDeleteTemplate}
             onUpdatePrefs=${(p) => saveUserPrefs(p, tagDefs)}
-            onSaveTags=${(t) => saveUserPrefs(prefs, t)}
+            onSaveTags=${(nextTags) => saveUserPrefs(prefs, nextTags)}
             onImportJson=${handleImportJson}
             onExportJson=${handleExportJson}
             apiKeys=${apiKeys}
@@ -899,11 +965,11 @@ function App() {
             <span class="global-toast-msg">${globalToast.msg}</span>
             <div class="global-toast-actions">
               ${globalToast.undoIds
-                ? html`<button class="link-btn accent" onClick=${() => handleUndoIds(globalToast.undoIds)}>Annulla</button>`
+                ? html`<button class="link-btn accent" onClick=${() => handleUndoIds(globalToast.undoIds)}>${t(locale, 'omnibox.undo')}</button>`
                 : globalToast.actionLabel && globalToast.onAction
                 ? html`<button class="link-btn accent" onClick=${globalToast.onAction}>${globalToast.actionLabel}</button>`
                 : null}
-              <button class="icon-btn" onClick=${() => setGlobalToast(null)} aria-label="Chiudi notifica">
+              <button class="icon-btn" onClick=${() => setGlobalToast(null)} aria-label=${t(locale, 'toast.close_aria')}>
                 ${IconClose(16)}
               </button>
             </div>

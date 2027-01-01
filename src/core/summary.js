@@ -1,4 +1,4 @@
-import { DEFAULT_PREFS, DEFAULT_PROFILE, MEAL_SLOTS, computeMacrosForGrams, round0, round1 } from './schema.js';
+import { DEFAULT_PREFS, DEFAULT_PROFILE, MEAL_SLOTS, computeMacrosForGrams, normalizeSlot, round0, round1 } from './schema.js';
 
 export function summarizeDay(entries = [], profile = DEFAULT_PROFILE, tagDefs = []) {
   const safeProfile = profile && typeof profile === 'object' ? profile : DEFAULT_PROFILE;
@@ -28,7 +28,7 @@ export function summarizeDay(entries = [], profile = DEFAULT_PROFILE, tagDefs = 
 
   for (const entry of Array.isArray(entries) ? entries : []) {
     if (!entry || entry.deleted_at != null) continue;
-    const slot = MEAL_SLOTS.includes(entry.slot) ? entry.slot : 'spuntini';
+    const slot = normalizeSlot(entry.slot) || 'snacks';
     const kcal = Number.isFinite(entry.kcal) ? entry.kcal : 0;
     const carbs = Number.isFinite(entry.carbs) ? entry.carbs : 0;
     const protein = Number.isFinite(entry.protein) ? entry.protein : 0;
@@ -107,12 +107,13 @@ function dayToUtcMs(dayStr) {
 
 export function getYesterdaySlotItems(allEntries = [], targetDay, slot) {
   const targetMs = dayToUtcMs(targetDay);
-  if (targetMs == null || !MEAL_SLOTS.includes(slot)) return [];
+  const canonSlot = normalizeSlot(slot);
+  if (targetMs == null || !canonSlot) return [];
   const minMs = targetMs - 7 * 86400000;
 
   let bestDay = null;
   for (const entry of Array.isArray(allEntries) ? allEntries : []) {
-    if (!entry || entry.deleted_at != null || entry.slot !== slot) continue;
+    if (!entry || entry.deleted_at != null || normalizeSlot(entry.slot) !== canonSlot) continue;
     const entryMs = dayToUtcMs(entry.day);
     if (entryMs == null || entryMs >= targetMs || entryMs < minMs) continue;
     if (bestDay === null || entry.day > bestDay) {
@@ -122,7 +123,7 @@ export function getYesterdaySlotItems(allEntries = [], targetDay, slot) {
 
   if (!bestDay) return [];
   return allEntries.filter(
-    (entry) => entry && entry.deleted_at == null && entry.slot === slot && entry.day === bestDay,
+    (entry) => entry && entry.deleted_at == null && normalizeSlot(entry.slot) === canonSlot && entry.day === bestDay,
   );
 }
 

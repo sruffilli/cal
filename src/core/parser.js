@@ -164,7 +164,7 @@ const UNIT_MAP = new Map([
 const SERVING_WORDS = new Set([
   'cup', 'tazza', 'tazze',
   'bicchiere', 'bicchieri',
-  'fetta', 'fette', 'fettina', 'fettine',
+  'fetta', 'fette', 'fettina', 'fettine', 'slice', 'slices',
   'vaschetta', 'vaschette',
   'vasetto', 'vasetti',
   'porzione', 'porzioni', 'serving', 'servings',

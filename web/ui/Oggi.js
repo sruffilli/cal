@@ -1,11 +1,12 @@
-// Main (and only) screen: Oggi.
-// Graphical 2-ring SVG Hero HUD + compact Carbo/Grassi pills + expandable Sat/Sale/Tags +
-// 4 distinct color-coded meal cards (Option A: collapsed by default with 1-line preview) +
+// Main (and only) screen: Oggi / Today.
+// Graphical 2-ring SVG Hero HUD + compact Carbs/Fat pills + expandable Sat/Salt/Tags +
+// 4 distinct color-coded meal cards (collapsed by default with 1-line preview) +
 // calm 2-control floating bottom thumb dock.
 
 import { html, useState } from '../vendor/preact.mjs';
 import { MEAL_SLOTS, round0, round1 } from '/core/schema.js';
 import { getYesterdaySlotItems } from '/core/summary.js';
+import { DEFAULT_LOCALE, formatDateLabel, formatDecimal1, formatItemCount, t } from '../i18n/index.js';
 import {
   IconBarcode,
   IconBookmark,
@@ -24,51 +25,38 @@ import {
   IconUtensils,
 } from './icons.js';
 
-export const SLOT_LABELS = {
-  colazione: 'Colazione',
-  pranzo: 'Pranzo',
-  cena: 'Cena',
-  spuntini: 'Spuntini',
-};
+export function slotLabel(locale, slot) {
+  return t(locale, `slot.${slot}`);
+}
 
 const SLOT_ICONS = {
-  colazione: IconSunrise,
-  pranzo: IconUtensils,
-  cena: IconMoon,
-  spuntini: IconSpark,
+  breakfast: IconSunrise,
+  lunch: IconUtensils,
+  dinner: IconMoon,
+  snacks: IconSpark,
 };
 
-function formatDayLabel(dayStr, todayStr) {
-  if (dayStr === todayStr) return 'Oggi';
-  const [y, m, d] = dayStr.split('-').map(Number);
-  const dt = new Date(y, m - 1, d);
-  const [ty, tm, td] = todayStr.split('-').map(Number);
-  const today = new Date(ty, tm - 1, td);
-  const diffDays = Math.round((dt - today) / 86400000);
-  if (diffDays === -1) return 'Ieri';
-  if (diffDays === 1) return 'Domani';
-  return dt.toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' });
-}
-
-function formatComma1(n) {
-  return String(round1(n || 0)).replace('.', ',');
-}
+const KNOWN_QUALIFIER_TOKEN =
+  '(?:crud[oaei]|cott[oaei]|secc[oaei]|non\\s+zuccherat[oaei]|fresc[oaei]|freschi|in\\s+scatola|sgocciolat[oaei]|raw|dry|cooked|unsweetened|fresh|canned|drained|whole|skinless|plain|boiled|grilled|baked|roasted|steamed|dried|frozen|unpeeled|peeled|low[\\s-]fat|non[\\s-]fat|skimmed|semi[\\s-]skimmed|salted|unsalted|light|dark|ground|sliced|grated)';
+const KNOWN_QUALIFIER_RE = new RegExp(`^${KNOWN_QUALIFIER_TOKEN}(?:\\s*[,/]\\s*${KNOWN_QUALIFIER_TOKEN})*$`, 'i');
 
 /**
- * Splits a trailing parenthetical qualifier (e.g. "(crudo)", "(non zuccherato)", brand tag)
- * so the main food name renders crisply and the qualifier sits quietly beside it.
+ * Splits a trailing parenthetical qualifier (IT or EN: e.g. "(crudo)", "(raw)",
+ * "(dry)", "(non zuccherato)", "(unsweetened)", "(drained)") so the main food
+ * name renders crisply and the qualifier sits quietly beside it.
  */
 export function formatFoodDisplayName(name) {
   const raw = String(name || '').trim();
-  const match = raw.match(/^(.+?)\s*\(([^)]{2,28})\)\s*$/);
+  const match = raw.match(/^(.+?)\s*\(([^)]{2,36})\)\s*$/);
   if (!match) return { base: raw, qualifier: null };
   return { base: match[1].trim(), qualifier: match[2].trim() };
 }
 
-function stripPreviewName(name) {
-  const { base } = formatFoodDisplayName(name);
-  const slashIdx = base.indexOf(' / ');
-  return slashIdx > 0 ? base.slice(0, slashIdx).trim() : base;
+export function stripPreviewName(name) {
+  const { base, qualifier } = formatFoodDisplayName(name);
+  const effective = qualifier && !KNOWN_QUALIFIER_RE.test(qualifier) ? `${base} (${qualifier})` : base;
+  const slashIdx = effective.indexOf(' / ');
+  return slashIdx > 0 ? effective.slice(0, slashIdx).trim() : effective;
 }
 
 /**
@@ -87,7 +75,7 @@ function formatSingleQty(grams, unitLabel) {
   return norm === 'ml' || norm === `${g0}ml` ? `${g0}ml` : `${g0}g`;
 }
 
-function buildMealPreview(items, templateById) {
+function buildMealPreview(items, templateById, locale) {
   if (!items || items.length === 0) return { text: '', countLabel: '' };
   const buckets = new Map();
   for (const item of items) {
@@ -109,11 +97,11 @@ function buildMealPreview(items, templateById) {
   const suffix = sorted.length > maxShown ? '…' : '';
   return {
     text: `${shown.join(', ')}${suffix}`,
-    countLabel: items.length >= 4 ? ` · ${items.length} voci` : '',
+    countLabel: items.length >= 4 ? t(locale, 'oggi.count_label', { count: items.length }) : '',
   };
 }
 
-function groupSlotItems(items, templateById) {
+function groupSlotItems(items, templateById, locale) {
   const tplCounts = new Map();
   for (const item of items) {
     if (item.template_id) {
@@ -143,7 +131,9 @@ function groupSlotItems(items, templateById) {
       emittedTpl.add(tid);
       const groupItems = items.filter((x) => x.template_id === tid);
       const tpl = templateById.get(tid);
-      const fallbackName = groupItems[0]?.name ? `${stripPreviewName(groupItems[0].name)}…` : 'Pasto salvato';
+      const fallbackName = groupItems[0]?.name
+        ? `${stripPreviewName(groupItems[0].name)}…`
+        : t(locale, 'oggi.saved_meal_fallback');
       rows.push({
         kind: 'group',
         key: `grp:${tid}`,
@@ -209,6 +199,7 @@ function ProgressRing({
   dotColor,
   valueTestId,
   neutral = true,
+  locale = DEFAULT_LOCALE,
 }) {
   const r = (size - stroke) / 2;
   const cx = size / 2;
@@ -288,7 +279,7 @@ function ProgressRing({
           <span>${label}</span>
         </span>
         <span class="ring-delta num ${over ? (neutral ? 'over-neutral' : 'over-alert') : ''}">
-          ${over ? `+${delta}${unit}` : `${Math.abs(delta)}${unit} disp.`}
+          ${over ? `+${delta}${unit}` : t(locale, 'oggi.ring_left', { amount: Math.abs(delta), unit })}
         </span>
       </div>
     </div>
@@ -309,6 +300,7 @@ export function Oggi({
   prefs,
   tagDefs,
   syncState,
+  locale = DEFAULT_LOCALE,
   onSyncTap,
   onOpenSettings,
   onOpenOmnibox,
@@ -332,15 +324,16 @@ export function Oggi({
   const neutral = prefs.neutralColors !== false;
   const proteinFirst = Boolean(prefs.proteinFirst);
   const stretch = activeProfile?.stretch_protein || null;
+  const fatAbbr = t(locale, 'settings.macro_f');
 
   const templateById = new Map();
-  for (const t of templates) {
-    if (t && !t.deleted_at) templateById.set(t.id, t);
+  for (const tpl of templates) {
+    if (tpl && !tpl.deleted_at) templateById.set(tpl.id, tpl);
   }
 
   const proteinRing = {
     key: 'protein',
-    label: 'Proteine',
+    label: t(locale, 'oggi.ring_protein'),
     value: totals.protein,
     target: targets.protein,
     stretch,
@@ -352,7 +345,7 @@ export function Oggi({
 
   const kcalRing = {
     key: 'kcal',
-    label: 'Calorie',
+    label: t(locale, 'oggi.ring_kcal'),
     value: totals.kcal,
     target: targets.kcal,
     stretch: null,
@@ -438,12 +431,12 @@ export function Oggi({
           ? html`
               <div class="entry-editor">
                 <div class="entry-editor-macros num">
-                  ${`P ${round1(entry.protein)}g · C ${round1(entry.carbs)}g · G ${round1(entry.fat)}g${entry.grams != null ? ` · ${round0(entry.grams)}g` : ''}`}
+                  ${`P ${round1(entry.protein)}g · C ${round1(entry.carbs)}g · ${fatAbbr} ${round1(entry.fat)}g${entry.grams != null ? ` · ${round0(entry.grams)}g` : ''}`}
                 </div>
                 <div class="entry-editor-row">
                   ${entry.grams != null
                     ? html`
-                        <label class="muted-note" for="edit-${entry.id}">Grammi</label>
+                        <label class="muted-note" for="edit-${entry.id}">${t(locale, 'oggi.grams_label')}</label>
                         <input
                           id="edit-${entry.id}"
                           class="input num"
@@ -456,7 +449,7 @@ export function Oggi({
                           }}
                         />
                         <button class="btn sm primary" onClick=${() => commitEdit(entry)}>
-                          Salva
+                          ${t(locale, 'common.save')}
                         </button>
                       `
                     : null}
@@ -468,7 +461,7 @@ export function Oggi({
                       setEditingId(null);
                     }}
                   >
-                    Elimina
+                    ${t(locale, 'common.delete')}
                   </button>
                 </div>
               </div>
@@ -482,13 +475,13 @@ export function Oggi({
     <div class="app-shell">
       <header class="top-header">
         <div class="date-nav">
-          <button class="icon-btn" onClick=${() => onShiftDay(-1)} aria-label="Giorno precedente">
+          <button class="icon-btn" onClick=${() => onShiftDay(-1)} aria-label=${t(locale, 'date.prev_day')}>
             ${IconChevronLeft(18)}
           </button>
-          <button class="date-label" onClick=${onGoToday} title="Vai a oggi">
-            ${formatDayLabel(day, todayStr)}
+          <button class="date-label" onClick=${onGoToday} title=${t(locale, 'date.go_today')}>
+            ${formatDateLabel(day, todayStr, locale)}
           </button>
-          <button class="icon-btn" onClick=${() => onShiftDay(1)} aria-label="Giorno successivo">
+          <button class="icon-btn" onClick=${() => onShiftDay(1)} aria-label=${t(locale, 'date.next_day')}>
             ${IconChevronRight(18)}
           </button>
         </div>
@@ -498,13 +491,13 @@ export function Oggi({
             ? html`
                 <div class="profile-select-wrap hit-44">
                   <div class="profile-select-pill" aria-hidden="true">
-                    <span class="profile-select-text">${activeProfile?.name || 'Profilo'}</span>
+                    <span class="profile-select-text">${activeProfile?.name || t(locale, 'oggi.profile_default')}</span>
                   </div>
                   <span class="profile-select-chevron" aria-hidden="true">${IconChevronDown(14)}</span>
                   <select
                     class="profile-select-native"
                     data-testid="profile-select"
-                    aria-label="Profilo giorno"
+                    aria-label=${t(locale, 'oggi.profile_aria')}
                     value=${activeProfile?.id || ''}
                     onChange=${(e) => onSelectProfile(e.target.value)}
                   >
@@ -515,7 +508,7 @@ export function Oggi({
                 </div>
               `
             : null}
-          <button class="icon-btn" onClick=${onOpenSettings} aria-label="Impostazioni" data-testid="open-settings">
+          <button class="icon-btn" onClick=${onOpenSettings} aria-label=${t(locale, 'oggi.settings_aria')} data-testid="open-settings">
             ${IconGear(18)}
           </button>
         </div>
@@ -532,10 +525,10 @@ export function Oggi({
                 ${IconCloud(15)}
                 <span>
                   ${syncState.authExpired
-                    ? 'Da sincronizzare'
+                    ? t(locale, 'oggi.sync_auth')
                     : syncState.status === 'offline'
-                    ? 'Offline · salvato localmente'
-                    : `${syncState.pendingCount} in coda`}
+                    ? t(locale, 'oggi.sync_offline')
+                    : t(locale, 'oggi.sync_pending', { count: syncState.pendingCount })}
                 </span>
               </button>
             </div>
@@ -546,8 +539,8 @@ export function Oggi({
         ${isFirstRun
           ? html`
               <div class="setup-banner">
-                <span class="setup-banner-text">Personalizza obiettivi o importa un profilo JSON</span>
-                <button class="btn sm" onClick=${onOpenSettings}>Configura</button>
+                <span class="setup-banner-text">${t(locale, 'oggi.setup_banner')}</span>
+                <button class="btn sm" onClick=${onOpenSettings}>${t(locale, 'oggi.setup_cta')}</button>
               </div>
             `
           : null}
@@ -563,11 +556,13 @@ export function Oggi({
               ...${ring1}
               valueTestId="hud-primary-val"
               neutral=${neutral}
+              locale=${locale}
             />
             <${ProgressRing}
               ...${ring2}
               valueTestId=${proteinFirst ? 'hud-kcal-val' : 'hud-protein-val'}
               neutral=${neutral}
+              locale=${locale}
             />
           </div>
 
@@ -576,7 +571,7 @@ export function Oggi({
               <div class="macro-pill-top">
                 <span class="macro-pill-label">
                   <span class="macro-dot carbo"></span>
-                  <span>Carbo</span>
+                  <span>${t(locale, 'oggi.macro_carbs')}</span>
                 </span>
                 <span class="macro-pill-val num">
                   <strong>${round0(totals.carbs)}</strong>/${round0(targets.carbs)}g
@@ -591,7 +586,7 @@ export function Oggi({
               <div class="macro-pill-top">
                 <span class="macro-pill-label">
                   <span class="macro-dot grassi"></span>
-                  <span>Grassi</span>
+                  <span>${t(locale, 'oggi.macro_fat')}</span>
                 </span>
                 <span class="macro-pill-val num">
                   <strong>${round0(totals.fat)}</strong>/${round0(targets.fat)}g
@@ -607,10 +602,10 @@ export function Oggi({
             ? html`
                 <div class="hud-extra-panel" data-testid="hud-extra-panel">
                   <div class="hud-extra num">
-                    <span>Saturi <strong>${formatComma1(totals.sat_fat)}g</strong></span>
-                    <span>Sale <strong>${formatComma1(totals.salt)}g</strong></span>
+                    <span>${t(locale, 'oggi.extra_sat')} <strong>${formatDecimal1(totals.sat_fat, locale)}g</strong></span>
+                    <span>${t(locale, 'oggi.extra_salt')} <strong>${formatDecimal1(totals.salt, locale)}g</strong></span>
                     ${stretch
-                      ? html`<span>Stretch P <strong>${round0(stretch)}g</strong></span>`
+                      ? html`<span>${t(locale, 'oggi.extra_stretch')} <strong>${round0(stretch)}g</strong></span>`
                       : null}
                   </div>
                   ${visibleTags.length > 0
@@ -649,14 +644,15 @@ export function Oggi({
 
         <div class="slots-stack">
           ${MEAL_SLOTS.map((slot) => {
+            const label = slotLabel(locale, slot);
             const info = bySlot[slot] || { kcal: 0, carbs: 0, protein: 0, fat: 0, items: [] };
             const items = info.items || [];
             const yesterdayItems =
               items.length === 0 ? getYesterdaySlotItems(allEntries, day, slot) : [];
             const isEmpty = items.length === 0;
             const isSlotOpen = !isEmpty && Boolean(expandedSlots[slot]);
-            const { rows, isSingleTemplateGroup } = groupSlotItems(items, templateById);
-            const preview = buildMealPreview(items, templateById);
+            const { rows, isSingleTemplateGroup } = groupSlotItems(items, templateById, locale);
+            const preview = buildMealPreview(items, templateById, locale);
             const SlotIcon = SLOT_ICONS[slot] || IconSpark;
             const slotProtein = round0(info.protein);
 
@@ -672,13 +668,15 @@ export function Oggi({
                         <button
                           class="slot-card-main"
                           onClick=${() => onOpenOmnibox(slot, { autoFocus: false })}
-                          aria-label="Aggiungi a ${SLOT_LABELS[slot]}"
+                          aria-label=${t(locale, 'oggi.add_to_slot_aria', { slot: label })}
                         >
                           <span class="slot-badge muted">${SlotIcon(19)}</span>
                           <span class="slot-head-text">
-                            <span class="slot-title empty">${SLOT_LABELS[slot]}</span>
+                            <span class="slot-title empty">${label}</span>
                             <span class="slot-preview empty">
-                              ${yesterdayItems.length > 0 ? `${yesterdayItems.length} voci ieri` : 'Vuoto'}
+                              ${yesterdayItems.length > 0
+                                ? t(locale, 'oggi.yesterday_count', { count: yesterdayItems.length })
+                                : t(locale, 'oggi.empty')}
                             </span>
                           </span>
                         </button>
@@ -688,11 +686,11 @@ export function Oggi({
                                 class="slot-yesterday-btn"
                                 onClick=${() => onCopyYesterday(slot, yesterdayItems)}
                                 data-testid="come-ieri-${slot}"
-                                aria-label="Come ieri per ${SLOT_LABELS[slot]}"
+                                aria-label=${t(locale, 'oggi.come_ieri_aria', { slot: label })}
                               >
                                 <span class="slot-yesterday-pill">
                                   ${IconRefresh(12)}
-                                  <span>Come ieri</span>
+                                  <span>${t(locale, 'oggi.come_ieri')}</span>
                                 </span>
                               </button>
                             `
@@ -708,12 +706,12 @@ export function Oggi({
                           <span class="slot-badge">${SlotIcon(19)}</span>
                           <span class="slot-head-text">
                             <span class="slot-title-row">
-                              <span class="slot-title">${SLOT_LABELS[slot]}</span>
+                              <span class="slot-title">${label}</span>
                               <span class="slot-chevron ${isSlotOpen ? 'open' : ''}">${IconChevronDown(13)}</span>
                             </span>
                             <span class="slot-preview">
                               ${isSlotOpen
-                                ? html`<span class="slot-preview-count num">${items.length} ${items.length === 1 ? 'voce' : 'voci'}</span>`
+                                ? html`<span class="slot-preview-count num">${formatItemCount(items.length, locale)}</span>`
                                 : html`
                                     <span class="slot-preview-names">${preview.text}</span>
                                     ${preview.countLabel
@@ -741,7 +739,7 @@ export function Oggi({
                   <button
                     class="slot-add-btn"
                     onClick=${() => onOpenOmnibox(slot, { autoFocus: false })}
-                    aria-label="Aggiungi a ${SLOT_LABELS[slot]}"
+                    aria-label=${t(locale, 'oggi.add_to_slot_aria', { slot: label })}
                     data-testid="slot-add-${slot}"
                   >
                     <span class="slot-add-dot">${IconPlus(17)}</span>
@@ -776,7 +774,9 @@ export function Oggi({
                                         ${qualifier ? html`<span class="entry-qual">(${qualifier})</span>` : null}
                                       </span>
                                       <span class="entry-sub num">
-                                        ${dupSub ? `${dupSub} · tocca per modificare` : 'Tocca per modificare'}
+                                        ${dupSub
+                                          ? t(locale, 'oggi.dup_sub_with_qty', { qty: dupSub })
+                                          : t(locale, 'oggi.dup_sub')}
                                       </span>
                                     </span>
                                     <span class="entry-right num">
@@ -810,7 +810,7 @@ export function Oggi({
                                       <span class="entry-chevron ${isOpen ? 'open' : ''}">${IconChevronRight(14)}</span>
                                       <span class="entry-name">${r.name}</span>
                                     </span>
-                                    <span class="entry-sub num">${r.items.length} voci · pasto salvato</span>
+                                    <span class="entry-sub num">${t(locale, 'oggi.group_sub', { count: r.items.length })}</span>
                                   </span>
                                   <span class="entry-right num">
                                     <span class="entry-kcal">${round0(r.kcal)}</span>
@@ -830,14 +830,14 @@ export function Oggi({
                                               const ids = r.items.map((x) => x.id);
                                               setExpandedGroups((prev) => ({ ...prev, [r.key]: false }));
                                               if (onDeleteEntries) {
-                                                onDeleteEntries(ids, `Eliminato ${r.name}`);
+                                                onDeleteEntries(ids, t(locale, 'toast.deleted_named', { name: r.name }));
                                               } else {
                                                 r.items.forEach((x) => onDeleteEntry(x));
                                               }
                                             }}
                                           >
                                             ${IconTrash(15)}
-                                            <span>Elimina pasto</span>
+                                            <span>${t(locale, 'oggi.delete_meal')}</span>
                                           </button>
                                         </div>
                                       </div>
@@ -854,19 +854,19 @@ export function Oggi({
                                 <div class="slot-save-bar">
                                   <input
                                     class="input"
-                                    placeholder="Nome pasto salvato..."
+                                    placeholder=${t(locale, 'oggi.save_meal_placeholder')}
                                     value=${templateName}
                                     onInput=${(e) => setTemplateName(e.target.value)}
                                     onKeyDown=${(e) => {
                                       if (e.key === 'Enter') submitTemplate(slot);
                                     }}
-                                    aria-label="Nome pasto salvato"
+                                    aria-label=${t(locale, 'oggi.save_meal_aria')}
                                   />
                                   <button class="btn sm primary" onClick=${() => submitTemplate(slot)}>
-                                    Salva
+                                    ${t(locale, 'common.save')}
                                   </button>
                                   <button class="btn sm" onClick=${() => setSavingSlot(null)}>
-                                    Annulla
+                                    ${t(locale, 'common.cancel')}
                                   </button>
                                 </div>
                               `
@@ -875,14 +875,14 @@ export function Oggi({
                                   <button
                                     class="slot-save-btn"
                                     data-testid="save-slot-template-${slot}"
-                                    aria-label="Salva ${SLOT_LABELS[slot]} come pasto"
+                                    aria-label=${t(locale, 'oggi.save_slot_aria', { slot: label })}
                                     onClick=${() => {
                                       setSavingSlot(slot);
                                       setTemplateName('');
                                     }}
                                   >
                                     ${IconBookmark(14)}
-                                    <span>Salva come pasto</span>
+                                    <span>${t(locale, 'oggi.save_as_meal')}</span>
                                   </button>
                                 </div>
                               `
@@ -904,13 +904,13 @@ export function Oggi({
             data-testid="open-omnibox"
           >
             <span class="thumb-search-icon">${IconSearch(17)}</span>
-            <span>Aggiungi cibo o +kcal…</span>
+            <span>${t(locale, 'oggi.dock_placeholder')}</span>
           </button>
           <span class="dock-sep" aria-hidden="true"></span>
           <button
             class="thumb-action"
             onClick=${onOpenScanner}
-            aria-label="Scansiona codice a barre"
+            aria-label=${t(locale, 'oggi.dock_scanner_aria')}
             data-testid="open-scanner"
           >
             ${IconBarcode(19)}

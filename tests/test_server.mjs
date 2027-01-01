@@ -9,7 +9,10 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../server/http.js';
+import { createAuthVerifier, resolveAuthConfig, timingSafeEqualHex } from '../server/auth.js';
+import { OFF_HIT_TTL_MS, OFF_MISS_TTL_MS, createOffClient, normalizeOffProduct } from '../server/off.js';
 import { checkMacroSanity, validateProfileExport } from '../src/core/schema.js';
 
 const execFileAsync = promisify(execFile);
@@ -417,7 +420,7 @@ describe('Node adapter API, RS256 auth, sync isolation, OFF proxy, static mounts
 
     offHandler = async (_url, init) => {
       const reqBody = JSON.parse(init.body);
-      assert.deepEqual(reqBody.langs, ['it']);
+      assert.deepEqual(reqBody.langs, ['en']);
       return {
         ok: true,
         status: 200,
@@ -870,6 +873,543 @@ describe('Agent API, API key management, Service Token auth matrix, and cal-cli.
       );
     } finally {
       await devApp.close();
+    }
+  });
+});
+
+describe('auth.js edge cases (clock skew, nbf, algorithms, malformed JWKS, cooldown)', () => {
+  it('enforces nbf, exp clock skew, alg whitelist, malformed JWK skipping, and JWKS 500 fail-closed', async () => {
+    const goodKey = generateRsaKey('good-1');
+    const badAlgKey = generateRsaKey('bad-1');
+    let nowMs = Date.UTC(2026, 4, 15, 12, 0, 0);
+    let jwksStatus = 200;
+    let jwksFetchCount = 0;
+
+    const config = resolveAuthConfig({ cfTeamDomain: TEAM_DOMAIN, cfAud: AUD });
+    const verifier = createAuthVerifier(config, {
+      now: () => nowMs,
+      jwksFetch: async () => {
+        jwksFetchCount += 1;
+        if (jwksStatus !== 200) {
+          return { ok: false, status: jwksStatus, async json() { return {}; } };
+        }
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              keys: [
+                null,
+                { kty: 'EC', kid: 'ec-1' },
+                { kty: 'RSA', kid: '', n: goodKey.jwk.n, e: goodKey.jwk.e },
+                { kty: 'RSA', kid: 'corrupt-1', n: '!!!', e: 'AQAB' },
+                goodKey.jwk,
+              ],
+            };
+          },
+        };
+      },
+    });
+
+    const nowSec = Math.floor(nowMs / 1000);
+    const makeTok = (payload, opts = {}, key = goodKey) => signJwt(
+      { iss: ISSUER, aud: [AUD], email: 'u@example.com', exp: nowSec + 300, ...payload },
+      key.privateKey,
+      { kid: key.kid, ...opts },
+    );
+
+    // Valid token with malformed JWKs skipped
+    assert.equal((await verifier.verifyJwt(makeTok({}))).email, 'u@example.com');
+    assert.equal(jwksFetchCount, 1);
+
+    // nbf future beyond 30s skew rejected; inside 30s skew accepted
+    assert.equal(await verifier.verifyJwt(makeTok({ nbf: nowSec + 31 })), null);
+    assert.equal((await verifier.verifyJwt(makeTok({ nbf: nowSec + 30 }))).email, 'u@example.com');
+    assert.equal(await verifier.verifyJwt(makeTok({ nbf: 'not-a-number' })), null);
+
+    // exp inside 30s skew accepted; past 30s skew rejected
+    assert.equal((await verifier.verifyJwt(makeTok({ exp: nowSec - 29 }))).email, 'u@example.com');
+    assert.equal(await verifier.verifyJwt(makeTok({ exp: nowSec - 30 })), null);
+    assert.equal(await verifier.verifyJwt(makeTok({ exp: 'bad' })), null);
+
+    // Reject HS256, ES256, none algorithms & malformed structures
+    assert.equal(await verifier.verifyJwt(makeTok({}, { alg: 'HS256' })), null);
+    assert.equal(await verifier.verifyJwt(makeTok({}, { alg: 'ES256' })), null);
+    assert.equal(await verifier.verifyJwt(makeTok({}, { alg: 'none' })), null);
+    assert.equal(await verifier.verifyJwt('not-a-jwt'), null);
+    assert.equal(await verifier.verifyJwt('bad!.bad!.bad!'), null);
+    assert.equal(await verifier.verifyJwt(makeTok({}, { kid: '' })), null);
+    assert.equal(await verifier.verifyJwt(makeTok({ email: 'no-at-sign' })), null);
+
+    // Unknown kid blocked within 30s cooldown (does not hit JWKS again)
+    assert.equal(await verifier.verifyJwt(makeTok({}, {}, badAlgKey)), null);
+    assert.equal(jwksFetchCount, 1);
+
+    // JWKS HTTP 500 fails closed (returns null -> 401)
+    nowMs += 31_000;
+    jwksStatus = 500;
+    assert.equal(await verifier.verifyJwt(makeTok({}, {}, badAlgKey)), null);
+    assert.equal(jwksFetchCount, 2);
+
+    // verifyEdgeJwt rejects JWT with neither email nor common_name
+    assert.equal(await verifier.verifyJwt(makeTok({ email: '' }), { requireEmail: false }), null);
+
+    // timingSafeEqualHex & resolveAuthConfig edge cases
+    assert.equal(timingSafeEqualHex('', ''), false);
+    assert.equal(timingSafeEqualHex('abcd', 'abc'), false);
+    assert.equal(timingSafeEqualHex('AaBb', 'aabb'), true);
+    assert.equal(timingSafeEqualHex('aabb', 'aabc'), false);
+    assert.equal(resolveAuthConfig({ env: { NODE_ENV: 'test' } }).mode, 'dev');
+    assert.equal(resolveAuthConfig({ env: { ALLOW_DEV_AUTH: 'true', DEV_USER_EMAIL: 'x@y.com' } }).mode, 'dev');
+    const devV = createAuthVerifier(resolveAuthConfig({ env: { ALLOW_DEV_AUTH: '1', DEV_USER_EMAIL: 'x@y.com' } }));
+    assert.equal((await devV.verifyEdgeJwt({})).ok, true);
+  });
+});
+
+describe('off.js normalization, TTL expiry, upstream errors, and dynamic lang', () => {
+  it('converts kJ-only energy, sodium->salt, 100ml detection, and localized names', () => {
+    const prod = normalizeOffProduct({
+      code: '12345678',
+      product_name_en: 'Oat Drink',
+      product_name_it: 'Bevanda Avena',
+      brands: 'BrandX, Other',
+      quantity: '1 l',
+      serving_quantity: 250,
+      nutriments: {
+        'energy-kj_100g': 209.2,
+        carbohydrates_100g: 7,
+        proteins_100g: 1,
+        fat_100g: 1.5,
+        sodium_100g: 0.04,
+      },
+    }, null, 1000, 'en');
+    assert.equal(prod.food.name, 'Oat Drink');
+    assert.equal(prod.food.per_unit, '100ml');
+    assert.equal(prod.food.kcal, 50);
+    assert.equal(prod.food.salt, 0.1);
+    assert.equal(prod.food.brand, 'BrandX');
+    assert.equal(prod.food.servings[0].label, '1 serving');
+
+    const prodIt = normalizeOffProduct({
+      code: '12345679',
+      product_name_it: 'Latte di soia',
+      nutrition_data_per: '100 ml',
+      serving_quantity: 200,
+      nutriments: { 'energy-kcal_100g': 40, carbohydrates_100g: 2, proteins_100g: 3, fat_100g: 2 },
+    }, null, 1000, 'it');
+    assert.equal(prodIt.food.name, 'Latte di soia');
+    assert.equal(prodIt.food.per_unit, '100ml');
+    assert.equal(prodIt.food.servings[0].label, '1 porzione');
+
+    assert.equal(normalizeOffProduct(null), null);
+    assert.equal(normalizeOffProduct({ product_name: '' }), null);
+    assert.equal(normalizeOffProduct({ product_name: 'Incomplete', nutriments: {} }), null);
+  });
+
+  it('handles 500/network/bad-JSON (502), 429 Retry-After, 14d/1d TTL expiry, zero-cal filter, dedupe, and dynamic lang', async () => {
+    const cache = new Map();
+    let nowMs = 1_000_000;
+    let fetches = 0;
+    let nextFetch = async () => { throw new Error('network down'); };
+    const fakeDb = {
+      async getOffCache(ean) { return cache.get(ean) || null; },
+      async setOffCache(ean, payload, status, fetched_at) { cache.set(ean, { payload, status, fetched_at }); },
+      async checkRateLimit() { return { allowed: true, retryAfterS: 0 }; },
+    };
+    const off = createOffClient({
+      db: fakeDb,
+      now: () => nowMs,
+      offFetch: async (...args) => {
+        fetches += 1;
+        return nextFetch(...args);
+      },
+    });
+
+    // Barcode network throw -> 502
+    assert.equal((await off.lookupBarcode('8000000000001')).status, 502);
+    // Barcode upstream 500 -> 502
+    nextFetch = async () => ({ ok: false, status: 500, headers: new Headers(), async json() { return {}; } });
+    assert.equal((await off.lookupBarcode('8000000000001')).status, 502);
+    // Barcode bad JSON -> 502
+    nextFetch = async () => ({ ok: true, status: 200, headers: new Headers(), async json() { throw new SyntaxError('bad'); } });
+    assert.equal((await off.lookupBarcode('8000000000001')).status, 502);
+    // Barcode 429 without Retry-After defaults to 60s
+    nextFetch = async () => ({ ok: false, status: 429, headers: new Headers(), async json() { return {}; } });
+    assert.deepEqual(await off.lookupBarcode('8000000000001'), {
+      status: 429,
+      body: { error: 'rate_limited', retry_after_s: 60 },
+    });
+
+    // Barcode 404 cached for 1d miss TTL
+    fetches = 0;
+    nextFetch = async () => ({ ok: false, status: 404, headers: new Headers(), async json() { return {}; } });
+    assert.equal((await off.lookupBarcode('8000000000002')).status, 404);
+    assert.equal(fetches, 1);
+    nowMs += OFF_MISS_TTL_MS - 1000;
+    assert.equal((await off.lookupBarcode('8000000000002')).status, 404);
+    assert.equal(fetches, 1);
+    nowMs += 2000;
+    assert.equal((await off.lookupBarcode('8000000000002')).status, 404);
+    assert.equal(fetches, 2);
+
+    // Incomplete product cached as miss
+    nextFetch = async () => ({
+      ok: true, status: 200, headers: new Headers(),
+      async json() { return { status: 1, product: { code: '8000000000003', product_name: 'NoMacros', nutriments: {} } }; },
+    });
+    assert.equal((await off.lookupBarcode('8000000000003')).status, 404);
+
+    // Hit cached for 14d hit TTL, refetched once expired
+    fetches = 0;
+    nextFetch = async () => ({
+      ok: true, status: 200, headers: new Headers(),
+      async json() {
+        return {
+          status: 1,
+          product: {
+            code: '8000000000004',
+            product_name_en: 'Test Oats',
+            nutriments: { 'energy-kcal_100g': 370, carbohydrates_100g: 60, proteins_100g: 13, fat_100g: 7 },
+          },
+        };
+      },
+    });
+    assert.equal((await off.lookupBarcode('8000000000004')).body.cached, false);
+    assert.equal(fetches, 1);
+    nowMs += OFF_HIT_TTL_MS - 1000;
+    assert.equal((await off.lookupBarcode('8000000000004')).body.cached, true);
+    assert.equal(fetches, 1);
+    nowMs += 2000;
+    assert.equal((await off.lookupBarcode('8000000000004')).body.cached, false);
+    assert.equal(fetches, 2);
+
+    // Search errors: network throw, 500, bad JSON -> 502; 429 -> Retry-After
+    nextFetch = async () => { throw new Error('boom'); };
+    assert.equal((await off.searchProducts('u@x.com', 'oats', 5, 'en')).status, 502);
+    nextFetch = async () => ({ ok: false, status: 500, headers: new Headers(), async json() { return {}; } });
+    assert.equal((await off.searchProducts('u@x.com', 'oats', 5, 'en')).status, 502);
+    nextFetch = async () => ({ ok: true, status: 200, headers: new Headers(), async json() { throw new SyntaxError('bad'); } });
+    assert.equal((await off.searchProducts('u@x.com', 'oats', 5, 'en')).status, 502);
+    nextFetch = async () => ({ ok: false, status: 429, headers: new Headers({ 'Retry-After': '17' }), async json() { return {}; } });
+    assert.deepEqual(await off.searchProducts('u@x.com', 'oats', 5, 'en'), {
+      status: 429,
+      body: { error: 'rate_limited', retry_after_s: 17 },
+    });
+
+    // Dynamic lang passed to Search-a-licious + products fallback + zero-cal filter + dedupe
+    const seenLangs = [];
+    nextFetch = async (_url, init) => {
+      seenLangs.push(JSON.parse(init.body).langs);
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        async json() {
+          return {
+            products: [
+              { code: '1', product_name_it: 'Acqua', nutriments: { 'energy-kcal_100g': 0, carbohydrates_100g: 0, proteins_100g: 0, fat_100g: 0 } },
+              { code: '2', product_name_it: 'Pasta', product_name_en: 'Pasta EN', brands: 'A', nutriments: { 'energy-kcal_100g': 350, carbohydrates_100g: 70, proteins_100g: 12, fat_100g: 1.5 } },
+              { code: '3', product_name_it: 'pasta', product_name_en: 'pasta en', brands: 'A', nutriments: { 'energy-kcal_100g': 350, carbohydrates_100g: 70, proteins_100g: 12, fat_100g: 1.5 } },
+            ],
+          };
+        },
+      };
+    };
+    const rIt = await off.searchProducts('u@x.com', 'pasta', 5, 'it');
+    const rEn = await off.searchProducts('u@x.com', 'pasta', 5, 'en');
+    assert.deepEqual(seenLangs, [['it'], ['en']]);
+    assert.equal(rIt.body.results.length, 1);
+    assert.equal(rIt.body.results[0].food.name, 'Pasta');
+    assert.equal(rEn.body.results.length, 1);
+    assert.equal(rEn.body.results[0].food.name, 'Pasta EN');
+  });
+});
+
+describe('router.js error paths, cross-tenant security, PATCH modes, rate limits, and http.js mounts', () => {
+  let tmpDir;
+  let app;
+  let baseUrl;
+  let keyA;
+  let keyB;
+  let fakeNowMs;
+
+  before(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cal-router-edge-'));
+    fakeNowMs = Date.UTC(2026, 4, 20, 12, 0, 0);
+    app = createApp({
+      env: { ALLOW_DEV_AUTH: '1', DEV_USER_EMAIL: 'alice@example.com' },
+      dbPath: path.join(tmpDir, 'cal.sqlite'),
+      dataDir: path.join(APP_ROOT, 'data'),
+      now: () => fakeNowMs,
+      log: () => {},
+      agentKeyMaxReqs: 60,
+      offFetch: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        async json() { return { hits: [] }; },
+      }),
+    });
+    const addr = await app.listen(0, '127.0.0.1');
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    keyA = JSON.parse(execFileSync(
+      process.execPath,
+      [path.join(APP_ROOT, 'scripts', 'mint-key.mjs'), '--email', 'alice@example.com', '--label', 'A', '--db', path.join(tmpDir, 'cal.sqlite')],
+      { encoding: 'utf8' },
+    )).token;
+    keyB = JSON.parse(execFileSync(
+      process.execPath,
+      [path.join(APP_ROOT, 'scripts', 'mint-key.mjs'), '--email', 'bob@example.com', '--label', 'B', '--db', path.join(tmpDir, 'cal.sqlite')],
+      { encoding: 'utf8' },
+    )).token;
+  });
+
+  after(async () => {
+    await app.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('rejects malformed JSON (400), oversized payloads (413), invalid dates/slots/ranges (400)', async () => {
+    const hA = { Authorization: `Bearer ${keyA}`, 'Content-Type': 'application/json' };
+
+    // Malformed JSON across routes
+    for (const [method, p] of [
+      ['POST', '/api/sync'],
+      ['POST', '/api/off/search'],
+      ['POST', '/api/keys'],
+      ['POST', '/api/agent/log'],
+    ]) {
+      const r = await fetch(`${baseUrl}${p}`, { method, headers: hA, body: '{bad json' });
+      assert.equal(r.status, 400, `${method} ${p} must return 400 on malformed JSON`);
+    }
+
+    // Oversized payloads -> 413
+    const overAgent = JSON.stringify({ slot: 'lunch', items: [{ name: 'x'.repeat(65 * 1024), kcal: 1, protein: 0, carbs: 0, fat: 0 }] });
+    assert.equal((await fetch(`${baseUrl}/api/agent/log`, { method: 'POST', headers: hA, body: overAgent })).status, 413);
+
+    const overSync = JSON.stringify({ pad: 'x'.repeat(2 * 1024 * 1024 + 128) });
+    assert.equal((await fetch(`${baseUrl}/api/sync`, { method: 'POST', headers: hA, body: overSync })).status, 413);
+
+    const overSearch = JSON.stringify({ q: 'x'.repeat(17 * 1024) });
+    assert.equal((await fetch(`${baseUrl}/api/off/search`, { method: 'POST', headers: hA, body: overSearch })).status, 413);
+
+    // Invalid day, slot, date range, > 366d, since, keys, off/search params
+    assert.equal((await fetch(`${baseUrl}/api/agent/context?day=bad`, { headers: hA })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/agent/log`, { method: 'POST', headers: hA, body: JSON.stringify({ day: '2026-02-30', items: [] }) })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/agent/log`, { method: 'POST', headers: hA, body: JSON.stringify({ slot: 'brunch', items: [{ name: 'X', kcal: 1, protein: 0, carbs: 0, fat: 0 }] }) })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/agent/log`, { method: 'POST', headers: hA, body: JSON.stringify({ slot: 'lunch', items: [] }) })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/agent/days?from=2026-05-10&to=2026-05-01`, { headers: hA })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/agent/days?from=2024-01-01&to=2026-01-01`, { headers: hA })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/days?from=2026-05-10&to=2026-05-01`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/days?from=2024-01-01&to=2026-01-01`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/sync?since=-5`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[]' })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/keys`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/keys/unknown-key`, { method: 'DELETE' })).status, 404);
+    assert.equal((await fetch(`${baseUrl}/api/off/search`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q: 'a' }) })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/off/search`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q: 'pasta', limit: 99 }) })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/agent/search?ean=123`, { headers: hA })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/agent/search?q=pasta&limit=99`, { headers: hA })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/agent/unknown`, { headers: hA })).status, 404);
+    assert.equal((await fetch(`${baseUrl}/api/unknown`)).status, 404);
+  });
+
+  it('handles PATCH modes (food_id, ratio, direct), cross-tenant DELETE 404, unknown refs, GET /api/agent/days, legacy IT slot normalization', async () => {
+    const hA = { Authorization: `Bearer ${keyA}`, 'Content-Type': 'application/json' };
+    const hB = { Authorization: `Bearer ${keyB}`, 'Content-Type': 'application/json' };
+
+    // Unknown food_id / template_id / invalid items -> 400
+    const badItems = await fetch(`${baseUrl}/api/agent/log`, {
+      method: 'POST',
+      headers: hA,
+      body: JSON.stringify({
+        day: '2026-05-20',
+        slot: 'pranzo',
+        items: [
+          null,
+          { food_id: 'base:does-not-exist', grams: 100 },
+          { template_id: 'tpl:does-not-exist' },
+          { food_id: 'base:pasta-di-semola-cruda', grams: 0 },
+          { name: '', kcal: -1, protein: 0, carbs: 0, fat: 0 },
+        ],
+      }),
+    });
+    assert.equal(badItems.status, 400);
+
+    // Log using legacy IT slot names + food_id + direct entry with grams
+    const logRes = await (await fetch(`${baseUrl}/api/agent/log`, {
+      method: 'POST',
+      headers: hA,
+      body: JSON.stringify({
+        day: '2026-05-20',
+        slot: 'colazione',
+        items: [
+          { food_id: 'base:pasta-di-semola-cruda', amount: 100, unit: 'g' },
+          { name: 'Homemade soup', grams: 200, kcal: 200, carbs: 30, protein: 10, fat: 4, sat_fat: 1, salt: 0.8, slot: 'cena' },
+        ],
+      }),
+    })).json();
+    assert.equal(logRes.slot, 'breakfast');
+    const [foodEntry, directEntry] = logRes.entries;
+    assert.equal(foodEntry.slot, 'breakfast');
+    assert.equal(directEntry.slot, 'dinner');
+
+    // Cross-tenant PATCH & DELETE -> 404
+    assert.equal((await fetch(`${baseUrl}/api/agent/entries/${encodeURIComponent(directEntry.id)}`, { method: 'PATCH', headers: hB, body: JSON.stringify({ grams: 50 }) })).status, 404);
+    assert.equal((await fetch(`${baseUrl}/api/agent/entries/${encodeURIComponent(directEntry.id)}`, { method: 'DELETE', headers: hB })).status, 404);
+
+    // PATCH 1: food_id recompute
+    const pFood = await (await fetch(`${baseUrl}/api/agent/entries/${encodeURIComponent(foodEntry.id)}`, {
+      method: 'PATCH', headers: hA, body: JSON.stringify({ grams: 50, slot: 'spuntini' }),
+    })).json();
+    assert.equal(pFood.entry.slot, 'snacks');
+    assert.equal(pFood.entry.grams, 50);
+
+    // PATCH 2: ratio recompute (no food_id, existing.grams > 0)
+    const pRatio = await (await fetch(`${baseUrl}/api/agent/entries/${encodeURIComponent(directEntry.id)}`, {
+      method: 'PATCH', headers: hA, body: JSON.stringify({ grams: 100 }),
+    })).json();
+    assert.equal(pRatio.entry.kcal, 100);
+    assert.equal(pRatio.entry.protein, 5);
+    assert.equal(pRatio.entry.sat_fat, 0.5);
+    assert.equal(pRatio.entry.salt, 0.4);
+
+    // PATCH 3: direct macro edit + validation failures
+    const pDirect = await (await fetch(`${baseUrl}/api/agent/entries/${encodeURIComponent(directEntry.id)}`, {
+      method: 'PATCH', headers: hA, body: JSON.stringify({ grams: 150, kcal: 222, carbs: 20, protein: 18, fat: 8, sat_fat: null, salt: 0.3 }),
+    })).json();
+    assert.equal(pDirect.entry.kcal, 222);
+    assert.equal(pDirect.entry.sat_fat, null);
+    assert.equal((await fetch(`${baseUrl}/api/agent/entries/${encodeURIComponent(directEntry.id)}`, { method: 'PATCH', headers: hA, body: JSON.stringify({ grams: 0 }) })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/agent/entries/${encodeURIComponent(directEntry.id)}`, { method: 'PATCH', headers: hA, body: JSON.stringify({ slot: 'bad' }) })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/agent/entries/${encodeURIComponent(directEntry.id)}`, { method: 'PATCH', headers: hA, body: JSON.stringify({ day: 'bad' }) })).status, 400);
+
+    // PUT unknown profile -> 404; invalid JSON -> 400
+    assert.equal((await fetch(`${baseUrl}/api/agent/day/2026-05-20/profile`, { method: 'PUT', headers: hA, body: JSON.stringify({ profile_id: 'prof:missing' }) })).status, 404);
+    assert.equal((await fetch(`${baseUrl}/api/agent/day/2026-05-20/profile`, { method: 'PUT', headers: hA, body: '{bad' })).status, 400);
+
+    // GET /api/agent/days
+    const daysRes = await (await fetch(`${baseUrl}/api/agent/days?from=2026-05-19&to=2026-05-21`, { headers: hA })).json();
+    assert.equal(daysRes.days.length, 1);
+    assert.equal(daysRes.days[0].day, '2026-05-20');
+
+    // http.js static edge cases: HEAD, 405, malformed %, missing file, /i18n/en.js, /data/base-foods-en.json
+    assert.equal((await fetch(`${baseUrl}/i18n/en.js`)).status, 200);
+    assert.equal((await fetch(`${baseUrl}/data/base-foods-en.json`)).status, 200);
+    assert.equal((await fetch(`${baseUrl}/styles.css`, { method: 'HEAD' })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/styles.css`, { method: 'POST' })).status, 405);
+    assert.equal((await fetch(`${baseUrl}/%E0%A4%A`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/icons/missing.png`)).status, 404);
+
+    // Agent search with off=1
+    const sOff = await (await fetch(`${baseUrl}/api/agent/search?q=yogurt&off=1&lang=it`, { headers: hA })).json();
+    assert.equal(sOff.lang, 'it');
+    assert.equal(sOff.off_status, 200);
+  });
+
+  it('enforces per-key 60 req/min rate limit (429)', async () => {
+    const minted = JSON.parse(execFileSync(
+      process.execPath,
+      [path.join(APP_ROOT, 'scripts', 'mint-key.mjs'), '--email', 'rl@example.com', '--label', 'RL', '--db', path.join(tmpDir, 'cal.sqlite')],
+      { encoding: 'utf8' },
+    )).token;
+    const h = { Authorization: `Bearer ${minted}` };
+    for (let i = 0; i < 60; i += 1) {
+      const r = await fetch(`${baseUrl}/api/agent/days`, { headers: h });
+      assert.equal(r.status, 200, `request #${i + 1} should pass`);
+    }
+    const blocked = await fetch(`${baseUrl}/api/agent/days`, { headers: h });
+    assert.equal(blocked.status, 429);
+    assert.equal((await blocked.json()).error, 'rate_limited');
+  });
+});
+
+describe('migrations/0002_normalize_slots.sql', () => {
+  it('normalizes legacy Italian slots to canonical English slots idempotently', () => {
+    const db = new DatabaseSync(':memory:');
+    const m1 = fs.readFileSync(path.join(APP_ROOT, 'migrations', '0001_init.sql'), 'utf8');
+    const m2 = fs.readFileSync(path.join(APP_ROOT, 'migrations', '0002_normalize_slots.sql'), 'utf8');
+    db.exec(m1);
+
+    const insEntry = db.prepare(`
+      INSERT INTO entries (user_email, id, day, slot, name, kcal, carbs, protein, fat, tags_json, updated_at)
+      VALUES ('u@example.com', ?, '2026-05-01', ?, 'Item', 100, 10, 10, 2, '[]', 1000)
+    `);
+    for (const [id, slot] of [['e1', 'colazione'], ['e2', 'PRANZO'], ['e3', ' cena '], ['e4', 'spuntini'], ['e5', 'lunch']]) {
+      insEntry.run(id, slot);
+    }
+
+    const insTpl = db.prepare(`
+      INSERT INTO templates (user_email, id, name, default_slot, items_json, tags_json, updated_at)
+      VALUES ('u@example.com', ?, 'Tpl', ?, '[]', '[]', 1000)
+    `);
+    for (const [id, slot] of [['t1', 'colazione'], ['t2', 'pranzo'], ['t3', 'cena'], ['t4', 'spuntini'], ['t5', null]]) {
+      insTpl.run(id, slot);
+    }
+
+    db.exec(m2);
+    db.exec(m2); // idempotent second apply
+
+    const entries = db.prepare('SELECT id, slot FROM entries ORDER BY id ASC').all();
+    assert.deepEqual(
+      entries.map((r) => [r.id, r.slot]),
+      [['e1', 'breakfast'], ['e2', 'lunch'], ['e3', 'dinner'], ['e4', 'snacks'], ['e5', 'lunch']],
+    );
+
+    const templates = db.prepare('SELECT id, default_slot FROM templates ORDER BY id ASC').all();
+    assert.deepEqual(
+      templates.map((r) => [r.id, r.default_slot]),
+      [['t1', 'breakfast'], ['t2', 'lunch'], ['t3', 'dinner'], ['t4', 'snacks'], ['t5', null]],
+    );
+    db.close();
+  });
+});
+
+describe('cal-cli.mjs exit codes and error handling', () => {
+  const cliPath = path.join(APP_ROOT, 'scripts', 'cal-cli.mjs');
+
+  it('prints help with exit 0 and exits 1 on missing env vars and HTTP 401/500', async () => {
+    const help = await execFileAsync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
+    assert.match(help.stdout, /Usage:/);
+
+    await assert.rejects(
+      () => execFileAsync(process.execPath, [cliPath, 'context'], {
+        env: { PATH: process.env.PATH, CAL_ENV_FILE: '/nonexistent/.env' },
+        encoding: 'utf8',
+      }),
+      (err) => err.code === 1 && /CAL_URL is required/.test(err.stderr),
+    );
+
+    await assert.rejects(
+      () => execFileAsync(process.execPath, [cliPath, 'context'], {
+        env: { PATH: process.env.PATH, CAL_URL: 'http://127.0.0.1:1', CAL_ENV_FILE: '/nonexistent/.env' },
+        encoding: 'utf8',
+      }),
+      (err) => err.code === 1 && /CAL_API_KEY is required/.test(err.stderr),
+    );
+
+    // Local stub returning 401 and 500
+    let statusCode = 401;
+    const srv = http.createServer((_req, res) => {
+      res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: statusCode === 401 ? 'unauthorized' : 'boom' }));
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const env = { PATH: process.env.PATH, CAL_URL: url, CAL_API_KEY: 'cal_test', CAL_ENV_FILE: '/nonexistent/.env' };
+      await assert.rejects(
+        () => execFileAsync(process.execPath, [cliPath, 'context'], { env, encoding: 'utf8' }),
+        (err) => err.code === 1 && /HTTP 401/.test(err.stderr),
+      );
+      statusCode = 500;
+      await assert.rejects(
+        () => execFileAsync(process.execPath, [cliPath, 'days'], { env, encoding: 'utf8' }),
+        (err) => err.code === 1 && /HTTP 500/.test(err.stderr),
+      );
+    } finally {
+      await new Promise((r) => srv.close(r));
     }
   });
 });

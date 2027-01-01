@@ -6,7 +6,7 @@ Use this guide when authoring or updating a `ProfileExport` JSON configuration f
 
 ## 1. Quick Workflow
 
-1. **Fetch the bundled Italian base catalog** (`GET /data/base-foods-it.json`) to reuse verified `base:*` food IDs instead of duplicating common raw ingredients.
+1. **Fetch a bundled base catalog** (`GET /data/base-foods-en.json` or `GET /data/base-foods-it.json`) to reuse verified `base:*` food IDs instead of duplicating common raw ingredients. Both catalogs share identical IDs, macros, categories, and serving weights.
 2. **Build a `ProfileExport` v1 JSON object** following the exact contract below.
 3. **Validate macro sanity** before handing the file to the user (use `null` for unknown `sat_fat` / `salt`; never fabricate values).
 4. **Import the JSON:**
@@ -34,7 +34,8 @@ Top-level JSON object:
 
 ### Enums & Formatting Conventions
 
-- **`MEAL_SLOTS`:** `'colazione' | 'pranzo' | 'cena' | 'spuntini'`
+- **`MEAL_SLOTS`:** `'breakfast' | 'lunch' | 'dinner' | 'snacks'` (legacy Italian aliases `'colazione' | 'pranzo' | 'cena' | 'spuntini'` are accepted and normalized transparently on read/write/sync/import)
+- **`SUPPORTED_LOCALES`:** `'en' | 'it'` (default `'en'`)
 - **`FOOD_STATES`:** `'raw' | 'dry' | 'cooked' | 'ready'`
 - **`FOOD_SOURCES`:** `'base' | 'custom' | 'off' | 'off_override'` (use `'custom'` for user-authored foods; `'base'` is reserved for the bundled catalog)
 - **`PER_UNITS`:** `'100g' | '100ml'`
@@ -49,7 +50,8 @@ Top-level JSON object:
 | `proteinFirst` | `boolean` | `false` | Makes **Proteine** the primary ring in the `Oggi` HUD (with Calorie secondary). |
 | `neutralColors` | `boolean` | `true` | Uses calm neutral colors when exceeding calorie target instead of red. |
 | `showSatSalt` | `boolean` | `false` | Exposes saturated fat & salt detail in the expandable HUD panel. |
-| `defaultMealByClock` | `boolean` | `true` | Pre-selects meal slot by clock hour (`<10:30` colazione, `<15:00` pranzo, `<18:30` spuntini, else cena). |
+| `defaultMealByClock` | `boolean` | `true` | Pre-selects meal slot by clock hour (`<10:30` breakfast, `<15:00` lunch, `<18:30` snacks, else dinner). |
+| `lang` | `'auto' \| 'en' \| 'it'` | `'auto'` | UI language and base food catalog locale (`'auto'` follows browser language, picking `'it'` for `it*` else `'en'`). |
 
 ### `tags[]` (`TagDef`)
 
@@ -141,8 +143,8 @@ Verify every `Food` (per `100g`/`100ml`) against these bounds:
 
 ## 4. Bundled Base Foods & Raw/Dry Conventions
 
-- `GET /data/base-foods-it.json` returns `{ version: 1, source_attribution, foods: [...] }` containing **233 verified Italian staples** derived from ANSES CIQUAL 2025 (Etalab) and USDA FoodData Central (CC0), keyed with `base:*` IDs (e.g. `base:pasta-di-semola-cruda`, `base:riso-basmati-crudo`, `base:petto-di-pollo-crudo`, `base:olio-extra-vergine-di-oliva`).
-- **Default Italian kitchen convention:** log pasta, rice, and grains **dry (`state: 'dry'`)**, and fresh meat/fish **raw (`state: 'raw'`)**, unless a food is explicitly precooked (`state: 'cooked'` or `'ready'`).
+- `GET /data/base-foods-en.json` and `GET /data/base-foods-it.json` return `{ version: 1, source_attribution, foods: [...] }` containing **233 verified staples** derived from ANSES CIQUAL 2025 (Etalab) and USDA FoodData Central (CC0), keyed with identical `base:*` IDs (e.g. `base:pasta-di-semola-cruda`, `base:riso-basmati-crudo`, `base:petto-di-pollo-crudo`, `base:olio-extra-vergine-di-oliva`).
+- **Default kitchen convention:** log pasta, rice, and grains **dry (`state: 'dry'`)**, and fresh meat/fish **raw (`state: 'raw'`)**, unless a food is explicitly precooked (`state: 'cooked'` or `'ready'`).
 - **Avoid duplicating `base:*` items** in `foods[]`. Reference `base:*` IDs directly inside `templates[].items[].food_id`, and add `foods[]` entries only for packaged/custom items or custom label overrides.
 - When importing an updated JSON, keep existing `id` values stable so Cal updates records in place rather than creating duplicates.
 
@@ -156,7 +158,8 @@ Verify every `Food` (per `100g`/`100ml`) against these bounds:
     "proteinFirst": true,
     "neutralColors": true,
     "showSatSalt": false,
-    "defaultMealByClock": true
+    "defaultMealByClock": true,
+    "lang": "en"
   },
   "tags": [
     {
@@ -223,7 +226,7 @@ Verify every `Food` (per `100g`/`100ml`) against these bounds:
     {
       "id": "tpl:pasta-chicken",
       "name": "1 · Pasta and chicken",
-      "default_slot": "pranzo",
+      "default_slot": "lunch",
       "items": [
         {
           "food_id": "base:pasta-di-semola-cruda",
@@ -272,18 +275,18 @@ All `/api/*` endpoints (except `GET /api/health`) require a valid Cloudflare Acc
 | `GET /api/sync?since=<ms>` | Delta sync pull of all user records with `updated_at > since`. |
 | `POST /api/sync` | Validated last-write-wins (`updated_at >= existing`) upsert transaction. |
 | `GET /api/off/barcode/:ean` | Cached Open Food Facts barcode proxy (`ean` = 8–14 digits). |
-| `POST /api/off/search` | Explicit packaged-product search (`{ q, limit?: 1..10 }`, rate-limited ≤ 8 req/min/user). |
+| `POST /api/off/search` | Explicit packaged-product search (`{ q, limit?: 1..10, lang?: 'en' \| 'it' }`, rate-limited ≤ 8 req/min/user; `lang` falls back to user `prefs.lang` → `'en'`). |
 | `GET /api/keys` / `POST /api/keys` / `DELETE /api/keys/:id` | Interactive Personal API Key management (CF Access User JWT **only**; never Bearer). |
 
 ## 7. Agent Logging API (`/api/agent/*`)
 
-Agents can search, read daily context, log meals, edit entries, delete entries, and switch day profiles using a **revocable Personal API Key** (`Authorization: Bearer cal_...`), generated in `Settings → Chiavi API` (or via `scripts/mint-key.mjs`). When the deployment sits behind Cloudflare Access without bypasses, also send `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers from a Cloudflare Service Token.
+Agents can search, read daily context, log meals, edit entries, delete entries, and switch day profiles using a **revocable Personal API Key** (`Authorization: Bearer cal_...`), generated in `Settings → API keys` (or via `scripts/mint-key.mjs`). When the deployment sits behind Cloudflare Access without bypasses, also send `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers from a Cloudflare Service Token.
 
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/agent/context?day=YYYY-MM-DD` | One-call orientation: `active_profile`, `summary` (`totals`, `targets`, `remaining`, `by_slot`, `tagCounts`), `entries[]`, `profiles[]`, `templates[]`, `tags[]`, `prefs`. |
-| `GET /api/agent/search?q=...&off=0|1&ean=...&limit=...` | Instant local search across user foods, `base:*` foods, and templates. Pass `ean=` for OFF barcode lookup, or `off=1` for explicit rate-limited OFF text search. |
-| `POST /api/agent/log` | `{ day?, slot?, items: [...] }` — resolves macros server-side via `src/core/`, flags `crudo/cotto` warnings, writes atomically, returns `201 { day, slot, entries, warnings, summary }`. |
+| `GET /api/agent/search?q=...&off=0\|1&ean=...&limit=...&lang=en\|it` | Instant local search across user foods, localized `base:*` foods, and templates. Pass `ean=` for OFF barcode lookup, or `off=1` for explicit rate-limited OFF text search. |
+| `POST /api/agent/log` | `{ day?, slot?, items: [...], lang? }` — resolves macros server-side via `src/core/` (accepts canonical EN slots and legacy IT aliases, resolves `base:*` across both catalogs), returns structured dry/cooked warnings, writes atomically, returns `201 { day, slot, entries, warnings, summary }`. |
 | `PATCH /api/agent/entries/:id` | Updates `grams` (recomputes macros via `food_id` or ratio), `slot`, `day`, `name`, `unit_label`, or direct macros; returns `{ entry, summary }`. |
 | `DELETE /api/agent/entries/:id` | Soft-delete tombstone (`deleted_at = now()`) so installed PWAs sync removal cleanly; returns `{ deleted, day, summary }`. |
 | `PUT /api/agent/day/:day/profile` | `{ profile_id }` switches the day target profile; returns `{ day, profile_id, summary }`. |
@@ -297,4 +300,4 @@ Agents can search, read daily context, log meals, edit entries, delete entries, 
 
 **Auto-log rule:** When the user states they ate something, log immediately and reply concisely with (1) what was logged + key assumptions, (2) updated day totals & protein remaining from `summary`, and (3) a quick adjust/undo offer. Skip logging only for hypothetical nutrition questions.
 
-Static documentation endpoints: `GET /AGENTS.md` (alias `/agents.md`) and `GET /data/base-foods-it.json`.
+Static documentation and catalog endpoints: `GET /AGENTS.md` (alias `/agents.md`), `GET /data/base-foods-en.json`, and `GET /data/base-foods-it.json`.

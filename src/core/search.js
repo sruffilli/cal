@@ -85,10 +85,11 @@ function templateFields(tpl) {
   };
 }
 
-const NATURAL_IT_SORT = (a, b) =>
-  String(a || '').localeCompare(String(b || ''), 'it', { numeric: true, sensitivity: 'base' });
+const naturalSort = (locale = 'en') => (a, b) =>
+  String(a || '').localeCompare(String(b || ''), locale, { numeric: true, sensitivity: 'base' });
 
-function rankList(items, normQuery, queryTokens, limit, fieldFn, frecencyFn) {
+function rankList(items, normQuery, queryTokens, limit, fieldFn, frecencyFn, locale = 'en') {
+  const cmp = naturalSort(locale);
   const active = items.filter((item) => item && item.deleted_at == null);
   if (!normQuery) {
     return active
@@ -97,7 +98,7 @@ function rankList(items, normQuery, queryTokens, limit, fieldFn, frecencyFn) {
         const fa = frecencyFn ? frecencyFn(a) : 0;
         const fb = frecencyFn ? frecencyFn(b) : 0;
         if (fb !== fa) return fb - fa;
-        return NATURAL_IT_SORT(a.name, b.name);
+        return cmp(a.name, b.name);
       })
       .slice(0, limit);
   }
@@ -113,7 +114,7 @@ function rankList(items, normQuery, queryTokens, limit, fieldFn, frecencyFn) {
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     if (a.nameLen !== b.nameLen) return a.nameLen - b.nameLen;
-    return NATURAL_IT_SORT(a.item.name, b.item.name);
+    return cmp(a.item.name, b.item.name);
   });
 
   return scored.slice(0, limit).map((s) => s.item);
@@ -129,6 +130,7 @@ export function searchFoods(
     templatesLimit,
     personalLimit,
     baseLimit,
+    locale = 'en',
   } = {},
 ) {
   const normQuery = normalizeText(query);
@@ -157,9 +159,10 @@ export function searchFoods(
     persCap,
     foodFields,
     (f) => Math.min((f.use_count || 0) * 10, 200),
+    locale,
   );
-  const base = rankList(baseFoods, normQuery, queryTokens, baseCap, foodFields, null);
-  const matchedTemplates = rankList(templates, normQuery, queryTokens, tplCap, templateFields, null);
+  const base = rankList(baseFoods, normQuery, queryTokens, baseCap, foodFields, null, locale);
+  const matchedTemplates = rankList(templates, normQuery, queryTokens, tplCap, templateFields, null, locale);
 
   return { personal, base, templates: matchedTemplates };
 }
@@ -180,11 +183,13 @@ export function checkCookedGuardrail(food, grams) {
   }
   if (factor == null) return null;
 
+  const roundedGrams = Math.round(grams);
   const suggestedGrams = Math.round(grams * factor);
   return {
     warn: true,
+    code: 'cooked_pasta_rice',
     factor,
+    grams: roundedGrams,
     suggestedGrams,
-    message: `Peso elevato per alimento secco: ${Math.round(grams)} g da cotto corrispondono a circa ${suggestedGrams} g da crudo.`,
   };
 }

@@ -3,6 +3,7 @@
 
 import {
   MEAL_SLOTS,
+  normalizeSlot,
   round0,
   round1,
   validateDayMeta,
@@ -50,7 +51,7 @@ export function rowToEntry(row) {
   return {
     id: row.id,
     day: row.day,
-    slot: row.slot,
+    slot: normalizeSlot(row.slot) || 'snacks',
     food_id: row.food_id,
     name: row.name,
     grams: row.grams,
@@ -72,7 +73,7 @@ export function rowToTemplate(row) {
   return {
     id: row.id,
     name: row.name,
-    default_slot: row.default_slot,
+    default_slot: row.default_slot ? (normalizeSlot(row.default_slot) || null) : null,
     items: safeJsonParse(row.items_json, []),
     tags: safeJsonParse(row.tags_json, []),
     updated_at: row.updated_at,
@@ -166,7 +167,7 @@ export function aggregateDays(entryRows, metaRows) {
 
   for (const row of entryRows || []) {
     const bucket = ensureDay(row.day);
-    const slot = MEAL_SLOTS.includes(row.slot) ? row.slot : 'spuntini';
+    const slot = normalizeSlot(row.slot) || 'snacks';
     bucket.entry_count += 1;
     bucket.kcal += row.kcal || 0;
     bucket.carbs += row.carbs || 0;

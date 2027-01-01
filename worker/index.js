@@ -1,20 +1,31 @@
 // Cloudflare Workers entrypoint for Cal (100% Free tier: Workers + D1 + Static Assets).
 // Delegates all /api/* routes to the shared Fetch router (server/router.js).
 
-import baseFoodsData from '../data/base-foods-it.json' with { type: 'json' };
+import baseFoodsEnData from '../data/base-foods-en.json' with { type: 'json' };
+import baseFoodsItData from '../data/base-foods-it.json' with { type: 'json' };
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from '../src/core/schema.js';
 import { createAuthVerifier, resolveAuthConfig } from '../server/auth.js';
 import { DEFAULT_OFF_USER_AGENT, createOffClient } from '../server/off.js';
 import { handleApi, jsonResponse } from '../server/router.js';
 import { createD1Store } from './db-d1.js';
 
-const BASE_FOODS = Array.isArray(baseFoodsData?.foods) ? baseFoodsData.foods : [];
+const BASE_FOODS_BY_LOCALE = Object.freeze({
+  en: Array.isArray(baseFoodsEnData?.foods) ? baseFoodsEnData.foods : [],
+  it: Array.isArray(baseFoodsItData?.foods) ? baseFoodsItData.foods : [],
+});
+const BASE_FOODS = BASE_FOODS_BY_LOCALE[DEFAULT_LOCALE];
+
+function isSupportedBaseFoodsPath(pathname) {
+  const m = /^\/data\/base-foods-([a-z]{2})\.json$/.exec(pathname);
+  return Boolean(m && SUPPORTED_LOCALES.includes(m[1]));
+}
 
 function cacheControlForPath(pathname) {
   if (pathname === '/') return 'no-store';
   if (pathname === '/manifest.webmanifest') return 'private';
   if (pathname === '/sw.js') return 'no-store, no-cache, must-revalidate';
   if (pathname === '/AGENTS.md' || pathname === '/agents.md') return 'private, no-cache';
-  if (pathname === '/data/base-foods-it.json') return 'private, no-cache';
+  if (isSupportedBaseFoodsPath(pathname)) return 'private, no-cache';
   if (pathname.startsWith('/icons/')) return 'private, max-age=86400';
   return 'private, no-cache';
 }
@@ -23,7 +34,7 @@ function contentTypeOverride(pathname) {
   if (pathname === '/manifest.webmanifest') return 'application/manifest+json; charset=utf-8';
   if (pathname === '/sw.js') return 'application/javascript; charset=utf-8';
   if (pathname === '/AGENTS.md' || pathname === '/agents.md') return 'text/markdown; charset=utf-8';
-  if (pathname === '/data/base-foods-it.json') return 'application/json; charset=utf-8';
+  if (isSupportedBaseFoodsPath(pathname)) return 'application/json; charset=utf-8';
   return null;
 }
 
@@ -96,6 +107,7 @@ export function createWorkerHandler({
             auth,
             off,
             baseFoods: BASE_FOODS,
+            baseFoodsByLocale: BASE_FOODS_BY_LOCALE,
             now,
             clientIp: request.headers.get('cf-connecting-ip') || 'unknown',
             agentAuthFailMax,

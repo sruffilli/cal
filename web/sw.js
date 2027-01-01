@@ -1,8 +1,8 @@
 // Service Worker for Cal PWA.
-// Cache-first for app shell, /core/*, and /data/base-foods-it.json.
+// Cache-first for app shell, /core/*, /i18n/*, and /data/base-foods-*.json.
 // STRICTLY bypasses /api/* and /cdn-cgi/* (Cloudflare Access + live sync).
 
-const CACHE_NAME = 'cal-shell-v6';
+const CACHE_NAME = 'cal-shell-v7';
 
 const SHELL_ASSETS = [
   '/',
@@ -13,6 +13,9 @@ const SHELL_ASSETS = [
   '/device.js',
   '/manifest.webmanifest',
   '/vendor/preact.mjs',
+  '/i18n/index.js',
+  '/i18n/en.js',
+  '/i18n/it.js',
   '/ui/icons.js',
   '/ui/Oggi.js',
   '/ui/Omnibox.js',
@@ -23,6 +26,7 @@ const SHELL_ASSETS = [
   '/core/parser.js',
   '/core/search.js',
   '/core/summary.js',
+  '/data/base-foods-en.json',
   '/data/base-foods-it.json',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -91,7 +95,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static shell, /core/*, /data/base-foods-it.json: cache-first, revalidate in bg.
+  // Static shell, /core/*, /i18n/*, /data/base-foods-*.json: cache-first, revalidate in bg.
   event.respondWith(
     caches.match(req).then((cached) => {
       const fetchAndUpdate = fetch(req, { credentials: 'include', redirect: 'manual', cache: 'no-cache' })

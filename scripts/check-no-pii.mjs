@@ -97,16 +97,27 @@ function listTrackedFiles() {
 
 const hits = [];
 
+const trackedFiles = listTrackedFiles();
+const trackedSet = new Set(trackedFiles);
+
 // Fail if forbidden secret/config files are tracked by git.
-for (const rel of listTrackedFiles()) {
+for (const rel of trackedFiles) {
   if (FORBIDDEN_FILES.has(path.basename(rel)) || /^\.env\.(?!example$).+/.test(path.basename(rel))) {
     hits.push(`${rel}: forbidden secret/config file is tracked in git`);
   }
 }
 
-const allFiles = new Set([...walk(ROOT), ...listTrackedFiles()]);
+const allFiles = new Set([...walk(ROOT), ...trackedFiles]);
 for (const rel of [...allFiles].sort()) {
   if (rel === SELF_REL) continue;
+  // Skip untracked/gitignored local config files (e.g. live wrangler.jsonc, .env);
+  // tracked copies are already rejected above.
+  if (
+    !trackedSet.has(rel) &&
+    (FORBIDDEN_FILES.has(path.basename(rel)) || /^\.env\.(?!example$).+/.test(path.basename(rel)))
+  ) {
+    continue;
+  }
   const full = path.join(ROOT, rel);
   if (!fs.existsSync(full)) continue;
   const ext = path.extname(rel).toLowerCase();

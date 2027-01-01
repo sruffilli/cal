@@ -45,21 +45,21 @@
   --ok-soft: rgba(16, 185, 129, 0.15);
 
   /* Meal-slot signature themes */
-  --slot-colazione: #f59e0b;
-  --slot-colazione-ink: #fbbf24;
-  --slot-colazione-soft: rgba(245, 158, 11, 0.14);
+  --slot-breakfast: #f59e0b;
+  --slot-breakfast-ink: #fbbf24;
+  --slot-breakfast-soft: rgba(245, 158, 11, 0.14);
 
-  --slot-pranzo: #10b981;
-  --slot-pranzo-ink: #34d399;
-  --slot-pranzo-soft: rgba(16, 185, 129, 0.14);
+  --slot-lunch: #10b981;
+  --slot-lunch-ink: #34d399;
+  --slot-lunch-soft: rgba(16, 185, 129, 0.14);
 
-  --slot-cena: #818cf8;
-  --slot-cena-ink: #a5b4fc;
-  --slot-cena-soft: rgba(129, 140, 248, 0.16);
+  --slot-dinner: #818cf8;
+  --slot-dinner-ink: #a5b4fc;
+  --slot-dinner-soft: rgba(129, 140, 248, 0.16);
 
-  --slot-spuntini: #f472b6;
-  --slot-spuntini-ink: #f9a8d4;
-  --slot-spuntini-soft: rgba(244, 114, 182, 0.14);
+  --slot-snacks: #f472b6;
+  --slot-snacks-ink: #f9a8d4;
+  --slot-snacks-soft: rgba(244, 114, 182, 0.14);
 
   /* Radii & Spacing (4px grid) */
   --r-xs: 8px;
@@ -120,21 +120,21 @@
     --ok: #047857;
     --ok-soft: rgba(16, 185, 129, 0.12);
 
-    --slot-colazione: #f59e0b;
-    --slot-colazione-ink: #b45309;
-    --slot-colazione-soft: rgba(245, 158, 11, 0.13);
+    --slot-breakfast: #f59e0b;
+    --slot-breakfast-ink: #b45309;
+    --slot-breakfast-soft: rgba(245, 158, 11, 0.13);
 
-    --slot-pranzo: #10b981;
-    --slot-pranzo-ink: #047857;
-    --slot-pranzo-soft: rgba(16, 185, 129, 0.12);
+    --slot-lunch: #10b981;
+    --slot-lunch-ink: #047857;
+    --slot-lunch-soft: rgba(16, 185, 129, 0.12);
 
-    --slot-cena: #6366f1;
-    --slot-cena-ink: #4338ca;
-    --slot-cena-soft: rgba(99, 102, 241, 0.12);
+    --slot-dinner: #6366f1;
+    --slot-dinner-ink: #4338ca;
+    --slot-dinner-soft: rgba(99, 102, 241, 0.12);
 
-    --slot-spuntini: #ec4899;
-    --slot-spuntini-ink: #be185d;
-    --slot-spuntini-soft: rgba(236, 72, 153, 0.12);
+    --slot-snacks: #ec4899;
+    --slot-snacks-ink: #be185d;
+    --slot-snacks-soft: rgba(236, 72, 153, 0.12);
 
     --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.035);
     --shadow-hero: 0 2px 6px rgba(15, 23, 42, 0.05), 0 10px 26px rgba(15, 23, 42, 0.05);
@@ -143,26 +143,26 @@
   }
 }
 
-/* Slot color variable binding */
-.slot-theme-colazione {
-  --slot-color: var(--slot-colazione);
-  --slot-ink: var(--slot-colazione-ink);
-  --slot-soft: var(--slot-colazione-soft);
+/* Slot color variable binding (canonical English slot IDs) */
+.slot-theme-breakfast {
+  --slot-color: var(--slot-breakfast);
+  --slot-ink: var(--slot-breakfast-ink);
+  --slot-soft: var(--slot-breakfast-soft);
 }
-.slot-theme-pranzo {
-  --slot-color: var(--slot-pranzo);
-  --slot-ink: var(--slot-pranzo-ink);
-  --slot-soft: var(--slot-pranzo-soft);
+.slot-theme-lunch {
+  --slot-color: var(--slot-lunch);
+  --slot-ink: var(--slot-lunch-ink);
+  --slot-soft: var(--slot-lunch-soft);
 }
-.slot-theme-cena {
-  --slot-color: var(--slot-cena);
-  --slot-ink: var(--slot-cena-ink);
-  --slot-soft: var(--slot-cena-soft);
+.slot-theme-dinner {
+  --slot-color: var(--slot-dinner);
+  --slot-ink: var(--slot-dinner-ink);
+  --slot-soft: var(--slot-dinner-soft);
 }
-.slot-theme-spuntini {
-  --slot-color: var(--slot-spuntini);
-  --slot-ink: var(--slot-spuntini-ink);
-  --slot-soft: var(--slot-spuntini-soft);
+.slot-theme-snacks {
+  --slot-color: var(--slot-snacks);
+  --slot-ink: var(--slot-snacks-ink);
+  --slot-soft: var(--slot-snacks-soft);
 }
 
 *,
@@ -2230,6 +2230,18 @@ select:focus-visible {
 
 .toggle-row:last-child {
   border-bottom: none;
+}
+
+.settings-lang-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.settings-lang-row .segmented {
+  width: 100%;
 }
 
 .toggle-label {

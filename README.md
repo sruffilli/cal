@@ -3,10 +3,10 @@
 A lean, local-first calorie and macro tracking PWA built with zero npm runtime dependencies and a single codebase that runs on **either** **100% Free Cloudflare Workers + D1** or **self-hosted Docker / Node.js 24**.
 
 - Offline-first Preact/htm PWA with IndexedDB storage and last-write-wins sync
-- 233 bundled generic Italian staple foods (`base:*`, derived from ANSES CIQUAL 2025 & USDA FDC)
-- Barcode scanning + cached Open Food Facts proxy (`GET /api/off/barcode/:ean`, explicit `POST /api/off/search`)
+- Bilingual UI (`en` + `it`, switchable live in `Settings → Appearance`) with 233 matched generic staple foods per locale (`data/base-foods-en.json` & `data/base-foods-it.json`, derived from ANSES CIQUAL 2025 & USDA FDC)
+- Barcode scanning + cached Open Food Facts proxy (`GET /api/off/barcode/:ean`, explicit locale-aware `POST /api/off/search`)
 - Configurable daily target profiles, custom foods, meal templates, display preferences, and daily-cap tags via `ProfileExport` JSON
-- Authenticated Agent API (`/api/agent/*`) with revocable Bearer API keys (`Settings → Chiavi API`) and a zero-dep CLI (`scripts/cal-cli.mjs`)
+- Authenticated Agent API (`/api/agent/*`) with revocable Bearer API keys (`Settings → API keys`) and a zero-dep CLI (`scripts/cal-cli.mjs`)
 - Multi-tenant isolation enforced strictly per verified Cloudflare Access JWT `email`
 
 <p align="center">
@@ -52,7 +52,7 @@ No server required. Runs entirely inside Cloudflare's free tier (`Workers`, `D1`
    ```bash
    npx wrangler deploy
    ```
-   Wrangler automatically runs `node scripts/stage-assets.mjs` to bundle `web/`, `src/core/`, and `data/base-foods-it.json` into `.wrangler-assets/`.
+   Wrangler automatically runs `node scripts/stage-assets.mjs` to bundle `web/` (including `web/i18n/`), `src/core/`, and all `data/base-foods-*.json` catalogs into `.wrangler-assets/`.
 
 5. **Protect with Cloudflare Access:**
    - In Cloudflare Zero Trust → **Access → Applications → Add an application → Self-hosted**.
@@ -99,7 +99,7 @@ Runs locally or on any VPS with zero exposed host ports — traffic enters stric
 
 Both deployment options share the exact same `/api/agent/*` API and zero-bypass security model.
 
-1. Open Cal in your browser → **Settings → Chiavi API** → enter a label and tap create. Copy the one-time `cal_...` token (only its SHA-256 hash is stored). Self-hosted operators can also run `node scripts/mint-key.mjs --email you@example.com --label agent --db /data/cal.sqlite`.
+1. Open Cal in your browser → **Settings → API keys** → enter a label and tap create. Copy the one-time `cal_...` token (only its SHA-256 hash is stored). Self-hosted operators can also run `node scripts/mint-key.mjs --email you@example.com --label agent --db /data/cal.sqlite`.
 2. In Cloudflare Zero Trust → **Access → Service Auth → Service Tokens**, create a token (e.g. `cal-agent`) and add a **Service Auth** policy to your `cal` Access application including that token.
 3. Configure your CLI environment (or `.env`):
    ```bash
@@ -113,7 +113,7 @@ Both deployment options share the exact same `/api/agent/*` API and zero-bypass 
    node scripts/cal-cli.mjs context
    node scripts/cal-cli.mjs search pasta
    node scripts/cal-cli.mjs barcode 8001234567890
-   node scripts/cal-cli.mjs log --json '{"slot":"pranzo","items":[{"food_id":"base:pasta-di-semola-cruda","grams":100}]}'
+   node scripts/cal-cli.mjs log --json '{"slot":"lunch","items":[{"food_id":"base:pasta-di-semola-cruda","grams":100}]}'
    node scripts/cal-cli.mjs edit <entry_id> --json '{"grams":80}'
    node scripts/cal-cli.mjs rm <entry_id>
    node scripts/cal-cli.mjs profile prof:training
@@ -121,6 +121,14 @@ Both deployment options share the exact same `/api/agent/*` API and zero-bypass 
    ```
 
 Full `ProfileExport` and API documentation is served directly from the app at `/AGENTS.md` (alias `/agents.md`), and the architecture rules live in [AGENTS.md](AGENTS.md).
+
+## Adding a new language in 3 steps
+
+Cal uses zero-dependency flat dictionaries in `web/i18n/`, matched base food catalogs in `data/base-foods-*.json`, and canonical English slot IDs (`breakfast`, `lunch`, `dinner`, `snacks`).
+
+1. **Add the UI dictionary & catalog:** create `web/i18n/<code>.js` (matching every key and `{placeholder}` in `web/i18n/en.js`) and `data/base-foods-<code>.json` (matching the exact `base:*` IDs, order, macros, categories, states, `per_unit`, and `servings[].grams` of `data/base-foods-en.json`).
+2. **Register the locale:** add `'<code>'` to `SUPPORTED_LOCALES` in `src/core/schema.js` and `web/i18n/index.js` (importing it into `DICTIONARIES`), add a static JSON import in `worker/index.js`, add the option button in `web/ui/Settings.js`, and list the new files in `web/sw.js` (bumping `CACHE_NAME`).
+3. **Verify parity:** run `node scripts/validate-foods.mjs && node scripts/validate-i18n.mjs` — both enforce 100% key, placeholder, catalog ID, and macro parity automatically.
 
 ## Local development & tests
 
@@ -130,13 +138,13 @@ Run a local dev server without Cloudflare Access:
 ALLOW_DEV_AUTH=1 DEV_USER_EMAIL=demo@example.com DB_PATH=./data-vol/dev.sqlite PORT=8080 node server/index.js
 ```
 
-Run the full 6-stage offline test suite (PII scan, food catalog validation, core unit tests, Node server tests, Cloudflare Worker + D1 shim tests, headless Chrome E2E):
+Run the full 7-stage offline test suite (PII scan, food catalog validation, i18n parity check, core unit tests, Node server tests, Cloudflare Worker + D1 shim tests, headless Chrome E2E):
 
 ```bash
 bash tests/run.sh
 ```
 
-Stage 6 exits `75` if Chrome/Chromium is not installed.
+Stage 7 exits `75` if Chrome/Chromium is not installed.
 
 ## License
 

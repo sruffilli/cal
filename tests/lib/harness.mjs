@@ -18,8 +18,21 @@ const CHROME_CANDIDATES = [
   '/usr/bin/chromium-browser',
 ];
 
+const CHROME_PATH_NAMES = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
+
 export function findChrome() {
-  return CHROME_CANDIDATES.find((p) => existsSync(p)) || null;
+  const fromEnv = process.env.CHROME_PATH || process.env.CHROME_BIN;
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const fixed = CHROME_CANDIDATES.find((p) => existsSync(p));
+  if (fixed) return fixed;
+  const dirs = (process.env.PATH || '').split(':').filter(Boolean);
+  for (const dir of dirs) {
+    for (const name of CHROME_PATH_NAMES) {
+      const candidate = join(dir, name);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
 }
 
 /**
@@ -76,22 +89,22 @@ export async function startCalServer({ offFetch, devUserEmail = 'e2e@example.tes
 /** Launch headless Chrome and attach to its first page target. */
 export async function launchChrome(binary, { width = 412, height = 915 } = {}) {
   const profile = await mkdtemp(join(tmpdir(), 'cal-chrome-'));
-  const child = spawn(
-    binary,
-    [
-      '--headless=new',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${profile}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-gpu',
-      '--disable-background-networking',
-      '--autoplay-policy=no-user-gesture-required',
-      `--window-size=${width},${height}`,
-      'about:blank',
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe'] }
-  );
+  const args = [
+    '--headless=new',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${profile}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-gpu',
+    '--disable-background-networking',
+    '--autoplay-policy=no-user-gesture-required',
+    `--window-size=${width},${height}`,
+    'about:blank',
+  ];
+  if (process.platform === 'linux') {
+    args.unshift('--no-sandbox', '--disable-dev-shm-usage');
+  }
+  const child = spawn(binary, args, { stdio: ['ignore', 'ignore', 'pipe'] });
 
   const wsUrl = await new Promise((resolve, reject) => {
     let buf = '';

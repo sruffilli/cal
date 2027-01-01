@@ -4,7 +4,7 @@
 
 ## 1. What this repository is
 
-`cal` is a generic, local-first Italian-friendly calorie and macro tracking PWA with zero npm runtime dependencies and a unified dual-runtime backend:
+`cal` is a generic, local-first, bilingual (`en` + `it`) calorie and macro tracking PWA with zero npm runtime dependencies and a unified dual-runtime backend:
 
 - **Cloudflare Workers + D1** (`worker/index.js`, `worker/db-d1.js`, `wrangler.example.jsonc`)
 - **Node.js 24 + Docker** (`server/index.js`, `server/http.js`, `server/db-node.js`, `Dockerfile`, `docker-compose.yml`)
@@ -25,8 +25,8 @@ Both runtimes share the exact same business logic, schema migrations, authentica
 |---|---|---|
 | `src/core/` | Browser, Node, Worker | Pure ESM only. Zero `node:*` imports, zero DOM access, zero network calls. |
 | `web/` | Browser PWA | Zero-build Preact/htm ES modules. `web/AGENTS.md` documents the `ProfileExport` and API contracts. |
-| `data/base-foods-it.json` | Browser, Node, Worker | 233 generic Italian staples (`source: "base"`, `brand: null`, `barcode: null`), `< 120 KB`. |
-| `migrations/0001_init.sql` | Node & D1 | Canonical 9-table DDL: `foods`, `entries`, `templates`, `profiles`, `day_meta`, `user_prefs`, `off_cache`, `api_keys`, `rate_limits`. |
+| `data/base-foods-{en,it}.json` | Browser, Node, Worker | 233 matched generic staples per locale (`source: "base"`, `brand: null`, `barcode: null`), `< 120 KB` each. |
+| `migrations/` | Node & D1 | Canonical 9-table DDL (`0001_init.sql`) + idempotent legacy slot normalization (`0002_normalize_slots.sql`). |
 | `server/auth.js` | Node & Worker | Web Crypto only (`globalThis.crypto.subtle`), zero `node:crypto`. Exports `resolveAuthConfig`, `createAuthVerifier`, `hashApiKey`, `generateApiKeyToken`, `timingSafeEqualHex`. |
 | `server/off.js` | Node & Worker | Async Open Food Facts v2 barcode + Search-a-licious client backed by `db.getOffCache`, `db.setOffCache`, and `db.checkRateLimit`. |
 | `server/sync-validate.js` | Node & Worker | Shared pure row mappers, payload validation, and day rollup aggregation. |
@@ -34,8 +34,8 @@ Both runtimes share the exact same business logic, schema migrations, authentica
 | `server/db-node.js` | Node only | `node:sqlite` (`DatabaseSync`, WAL mode) adapter applying `migrations/*.sql` behind the async Store interface. |
 | `server/http.js`, `server/index.js` | Node only | Thin `node:http` ↔ Fetch bridge, static mounts with `Cache-Control`, traversal `403`, JSON stdout logging, `SIGTERM` shutdown. |
 | `worker/db-d1.js` | Worker only | D1 adapter using `env.DB.prepare().bind()`, atomic conditional LWW `env.DB.batch()`, and D1-backed `rate_limits`. |
-| `worker/index.js` | Worker only | Delegates `/api/*` to `server/router.js`; serves static assets via `env.ASSETS.fetch()` with strict `Cache-Control` headers and static import of `base-foods-it.json`. |
-| `scripts/` | Node CLI / Bash | `check-no-pii.mjs`, `validate-foods.mjs`, `stage-assets.mjs`, `import-profile.mjs` (`--sql` for D1), `mint-key.mjs`, `cal-cli.mjs`, `backup-sqlite.sh`, `make-icons.mjs`. |
+| `worker/index.js` | Worker only | Delegates `/api/*` to `server/router.js`; serves static assets via `env.ASSETS.fetch()` with strict `Cache-Control` headers and static imports of `base-foods-{en,it}.json`. |
+| `scripts/` | Node CLI / Bash | `check-no-pii.mjs`, `validate-foods.mjs`, `validate-i18n.mjs`, `stage-assets.mjs`, `import-profile.mjs` (`--sql` for D1), `mint-key.mjs`, `cal-cli.mjs`, `backup-sqlite.sh`, `make-icons.mjs`. |
 
 ## 4. Async Store interface
 
