@@ -1,0 +1,52 @@
+services:
+  cal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cal
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT:-8080}
+      HOST: 0.0.0.0
+      DB_PATH: ${DB_PATH:-/data/cal.sqlite}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:?CF_ACCESS_TEAM_DOMAIN is required}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:?CF_ACCESS_AUD is required}
+      OFF_USER_AGENT: ${OFF_USER_AGENT:-CalPWA/1.0 (+https://cal.example.com)}
+    volumes:
+      - ${DATA_DIR:-./data-vol}:/data
+    # Zero host ports and zero reverse-proxy labels: traffic enters strictly via cloudflared sidecar.
+    networks:
+      - cal-internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cal-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?TUNNEL_TOKEN is required}
+    depends_on:
+      cal:
+        condition: service_healthy
+    networks:
+      - cal-internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  cal-internal:
+    internal: false

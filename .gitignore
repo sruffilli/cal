@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+wrangler.jsonc
+.wrangler/
+.wrangler-assets/
+data-vol/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+.DS_Store
+node_modules/
+seed.sql

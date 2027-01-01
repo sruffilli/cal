@@ -1,0 +1,15 @@
+{
+  "name": "cal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "bash tests/run.sh",
+    "stage": "node scripts/stage-assets.mjs",
+    "check:pii": "node scripts/check-no-pii.mjs"
+  }
+}

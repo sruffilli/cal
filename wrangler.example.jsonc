@@ -1,0 +1,43 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "cal",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-11-24",
+
+  // Keep workers.dev and preview URLs off so all traffic passes through
+  // your Cloudflare Access-protected custom domain.
+  "workers_dev": false,
+  "preview_urls": false,
+
+  "routes": [
+    {
+      "pattern": "cal.example.com",
+      "custom_domain": true
+    }
+  ],
+
+  "build": {
+    "command": "node scripts/stage-assets.mjs"
+  },
+
+  "assets": {
+    "directory": "./.wrangler-assets",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+
+  "vars": {
+    "CF_ACCESS_TEAM_DOMAIN": "your-team.cloudflareaccess.com",
+    "CF_ACCESS_AUD": "0000000000000000000000000000000000000000000000000000000000000000",
+    "OFF_USER_AGENT": "CalPWA/1.0 (+https://cal.example.com)"
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cal-db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
