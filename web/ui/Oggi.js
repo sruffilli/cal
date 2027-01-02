@@ -10,6 +10,7 @@ import { DEFAULT_LOCALE, formatDateLabel, formatDecimal1, formatItemCount, t } f
 import {
   IconBarcode,
   IconBookmark,
+  IconChart,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
@@ -302,6 +303,7 @@ export function Oggi({
   syncState,
   locale = DEFAULT_LOCALE,
   onSyncTap,
+  onOpenProgress,
   onOpenSettings,
   onOpenOmnibox,
   onOpenScanner,
@@ -508,6 +510,9 @@ export function Oggi({
                 </div>
               `
             : null}
+          <button class="icon-btn" onClick=${onOpenProgress} aria-label=${t(locale, 'oggi.progress_aria')} data-testid="open-progress">
+            ${IconChart(18)}
+          </button>
           <button class="icon-btn" onClick=${onOpenSettings} aria-label=${t(locale, 'oggi.settings_aria')} data-testid="open-settings">
             ${IconGear(18)}
           </button>

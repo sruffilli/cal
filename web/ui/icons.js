@@ -165,3 +165,11 @@ export const IconSpark = (size = 20) => html`
     <path d="M18.5 16.5c.3 1.4.9 2.2 2.3 2.5-1.4.3-2 1.1-2.3 2.5-.3-1.4-.9-2.2-2.3-2.5 1.4-.3 2-1.1 2.3-2.5Z" />
   <//>
 `;
+
+export const IconChart = (size = 18) => html`
+  <${Svg} size=${size}>
+    <path d="M6 20v-6" />
+    <path d="M12 20V6" />
+    <path d="M18 20v-10" />
+  <//>
+`;

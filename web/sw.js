@@ -2,7 +2,7 @@
 // Cache-first for app shell, /core/*, /i18n/*, and /data/base-foods-*.json.
 // STRICTLY bypasses /api/* and /cdn-cgi/* (Cloudflare Access + live sync).
 
-const CACHE_NAME = 'cal-shell-v7';
+const CACHE_NAME = 'cal-shell-v8';
 
 const SHELL_ASSETS = [
   '/',
@@ -21,6 +21,7 @@ const SHELL_ASSETS = [
   '/ui/Omnibox.js',
   '/ui/Scanner.js',
   '/ui/LabelForm.js',
+  '/ui/Progress.js',
   '/ui/Settings.js',
   '/core/schema.js',
   '/core/parser.js',

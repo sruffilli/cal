@@ -21,10 +21,11 @@ import { Oggi, slotLabel } from './ui/Oggi.js';
 import { Omnibox } from './ui/Omnibox.js';
 import { Scanner } from './ui/Scanner.js';
 import { LabelForm } from './ui/LabelForm.js';
+import { Progress } from './ui/Progress.js';
 import { Settings } from './ui/Settings.js';
 import { IconBack, IconClose } from './ui/icons.js';
 
-export const APP_VERSION = 'v7';
+export const APP_VERSION = 'v8';
 
 function localDayString(date = new Date()) {
   const y = date.getFullYear();
@@ -55,6 +56,7 @@ function App() {
 
   const [sheet, setSheet] = useState(null); // null | { view: 'omnibox'|'scanner'|'label', slot, initialQuery?, initialEan?, initialFood?, autoFocus? }
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [progressOpen, setProgressOpen] = useState(false);
   const [lastAddedToast, setLastAddedToast] = useState(null);
   const [globalToast, setGlobalToast] = useState(null);
   const toastTimerRef = useRef(null);
@@ -115,14 +117,23 @@ function App() {
     if (!frame) {
       setSheet(null);
       setSettingsOpen(false);
+      setProgressOpen(false);
       return;
     }
     if (frame.kind === 'settings') {
       setSheet(null);
+      setProgressOpen(false);
       setSettingsOpen(true);
       return;
     }
+    if (frame.kind === 'progress') {
+      setSheet(null);
+      setSettingsOpen(false);
+      setProgressOpen(true);
+      return;
+    }
     setSettingsOpen(false);
+    setProgressOpen(false);
     setSheet(frame.sheet);
   }, []);
 
@@ -781,6 +792,15 @@ function App() {
     void refreshApiKeys();
   }
 
+  function openProgress() {
+    pushNavFrame({ kind: 'progress' });
+  }
+
+  function handleJumpToDay(targetDay) {
+    setDay(targetDay);
+    closeAllOverlays();
+  }
+
   function updateCurrentSheetSlot(nextSlot) {
     const canonSlot = normalizeSlot(nextSlot) || nextSlot;
     setSheet((cur) => {
@@ -830,6 +850,7 @@ function App() {
       syncState=${syncState}
       locale=${locale}
       onSyncTap=${handleSyncTap}
+      onOpenProgress=${openProgress}
       onOpenSettings=${openSettings}
       onOpenOmnibox=${(s, opts) => openOmnibox(s, '', opts?.autoFocus !== false)}
       onOpenScanner=${() => openScanner('')}
@@ -927,6 +948,22 @@ function App() {
                 : null}
             </div>
           </div>
+        `
+      : null}
+
+    ${progressOpen
+      ? html`
+          <${Progress}
+            entries=${entries}
+            dayMetaList=${dayMetaList}
+            profiles=${profiles}
+            endDay=${day}
+            todayStr=${todayStr}
+            prefs=${prefs}
+            locale=${locale}
+            onJumpToDay=${handleJumpToDay}
+            onClose=${closeAllOverlays}
+          />
         `
       : null}
 

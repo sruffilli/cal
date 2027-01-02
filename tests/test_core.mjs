@@ -47,6 +47,7 @@ import {
   mergeProfileImport,
   scaleTemplateItems,
   summarizeDay,
+  summarizePeriod,
 } from '../src/core/summary.js';
 import {
   formatDateLabel,
@@ -861,6 +862,124 @@ describe('summary', () => {
     const withObjMap = scaleTemplateItems(tpl, 0, objMap); // invalid factor <= 0 defaults to 1
     assert.equal(withObjMap[0].kcal, 400);
     assert.equal(withObjMap[0].unit_label, '1 cup');
+  });
+
+  it('summarizePeriod handles 7d/30d rollovers, untracked days, varying profiles, weeks, and edge cases', () => {
+    const profiles = [
+      { id: 'prof:rest', name: 'Rest', kcal: 2000, protein: 130, carbs: 210, fat: 70, updated_at: 1, deleted_at: null },
+      { id: 'prof:train', name: 'Training', kcal: 2400, protein: 140, carbs: 290, fat: 75, updated_at: 1, deleted_at: null },
+      { id: 'prof:deleted', name: 'Old', kcal: 9999, protein: 999, carbs: 999, fat: 999, updated_at: 1, deleted_at: 2 },
+    ];
+    const dayMeta = [
+      { day: '2026-12-28', profile_id: 'prof:train' },
+      { day: '2026-12-30', profile_id: 'prof:deleted' }, // deleted profile -> fallback to Rest
+      { day: '2027-01-01', profile_id: 'prof:train' },
+    ];
+    const entries = [
+      // 2026-12-27 (Sun, prior ISO week): 1800 kcal, 135P (hit on Rest)
+      { id: 'e1', day: '2026-12-27', slot: 'lunch', kcal: 1800, protein: 135, carbs: 190, fat: 60, sat_fat: 18, salt: 3.1, deleted_at: null },
+      // 2026-12-28 (Mon, Training 2400/140): 2500 kcal, 145P (hit, +100)
+      { id: 'e2', day: '2026-12-28', slot: 'lunch', kcal: 1500, protein: 80, carbs: 180, fat: 40, sat_fat: 10, salt: 2.0, deleted_at: null },
+      { id: 'e3', day: '2026-12-28', slot: 'dinner', kcal: 1000, protein: 65, carbs: 120, fat: 30, sat_fat: 8, salt: 1.5, deleted_at: null },
+      // 2026-12-29: UNTRACKED (only a tombstone) — must NOT inflate deficit
+      { id: 'e-del', day: '2026-12-29', slot: 'lunch', kcal: 500, protein: 20, carbs: 50, fat: 15, deleted_at: 999 },
+      // 2026-12-30 (Rest fallback 2000/130): 1900 kcal, 120P (miss, -100)
+      { id: 'e4', day: '2026-12-30', slot: 'dinner', kcal: 1900, protein: 120, carbs: 200, fat: 65, sat_fat: NaN, salt: null, deleted_at: null },
+      // 2026-12-31: UNTRACKED
+      // 2027-01-01 (Training 2400/140): 2200 kcal, 140P (exact hit, -200)
+      { id: 'e5', day: '2027-01-01', slot: 'dinner', kcal: 2200, protein: 140, carbs: 260, fat: 70, sat_fat: 15, salt: 4.0, deleted_at: null },
+      // 2027-01-02 (Rest 2000/130): 2000 kcal, 100P (miss, 0) + invalid macro fields handled defensively
+      { id: 'e6', day: '2027-01-02', slot: 'breakfast', kcal: 2000, protein: 100, carbs: NaN, protein_extra: 1, fat: 60, deleted_at: null },
+      { id: 'e7', day: '2027-01-02', slot: 'snacks', kcal: NaN, protein: NaN, carbs: 200, fat: NaN, deleted_at: null },
+      // Outside window entry ignored
+      { id: 'e-out', day: '2027-01-03', slot: 'lunch', kcal: 9999, protein: 999, carbs: 999, fat: 999, deleted_at: null },
+    ];
+
+    const p7 = summarizePeriod(entries, dayMeta, profiles, '2027-01-02', 7);
+    assert.equal(p7.totalDays, 7);
+    assert.equal(p7.trackedCount, 5); // 2026-12-27, 28, 30, 2027-01-01, 02
+    assert.deepEqual(
+      p7.days.map((d) => d.day),
+      ['2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02'],
+    );
+
+    // Check individual deltas & untracked days
+    const byDay = new Map(p7.days.map((d) => [d.day, d]));
+    assert.equal(byDay.get('2026-12-27').deltaKcal, -200);
+    assert.equal(byDay.get('2026-12-27').proteinHit, true);
+    assert.equal(byDay.get('2026-12-28').profileName, 'Training');
+    assert.equal(byDay.get('2026-12-28').deltaKcal, 100);
+    assert.equal(byDay.get('2026-12-29').tracked, false);
+    assert.equal(byDay.get('2026-12-29').deltaKcal, 0);
+    assert.equal(byDay.get('2026-12-29').proteinHit, false);
+    assert.equal(byDay.get('2026-12-30').profileId, 'prof:rest'); // deleted profile fell back to Rest
+    assert.equal(byDay.get('2027-01-01').proteinHit, true); // exact >= match
+    assert.equal(byDay.get('2027-01-02').proteinHit, false);
+
+    // Aggregates strictly over the 5 tracked days:
+    // deltas: -200 + 100 + (-100) + (-200) + 0 = -400
+    assert.equal(p7.balanceKcal, -400);
+    assert.equal(p7.avgDeltaKcal, -80);
+    assert.equal(p7.avgKcal, Math.round((1800 + 2500 + 1900 + 2200 + 2000) / 5)); // 2080
+    assert.equal(p7.avgTargetKcal, Math.round((2000 + 2400 + 2000 + 2400 + 2000) / 5)); // 2160
+    assert.equal(p7.avgProtein, round1((135 + 145 + 120 + 140 + 100) / 5)); // 128
+    assert.equal(p7.balanceProtein, round1(5 + 5 - 10 + 0 - 30)); // -30
+    assert.equal(p7.proteinHitDays, 3);
+    assert.equal(p7.proteinHitRate, 60);
+
+    // Weeks: ISO Mon–Sun newest week first -> [2026-12-28..2027-01-02], [2026-12-27..2026-12-27]
+    assert.equal(p7.weeks.length, 2);
+    assert.equal(p7.weeks[0].startDay, '2026-12-28');
+    assert.equal(p7.weeks[0].endDay, '2027-01-02');
+    assert.equal(p7.weeks[0].totalDays, 6);
+    assert.equal(p7.weeks[0].trackedCount, 4);
+    assert.equal(p7.weeks[0].balanceKcal, -200);
+    assert.equal(p7.weeks[0].proteinHitDays, 2);
+    assert.equal(p7.weeks[1].startDay, '2026-12-27');
+    assert.equal(p7.weeks[1].endDay, '2026-12-27');
+    assert.equal(p7.weeks[1].trackedCount, 1);
+
+    // 30d rollover spanning Dec 2026 -> Jan 2027
+    const p30 = summarizePeriod(entries, dayMeta, profiles, '2027-01-02', 30);
+    assert.equal(p30.totalDays, 30);
+    assert.equal(p30.days[0].day, '2026-12-04');
+    assert.equal(p30.days[29].day, '2027-01-02');
+    assert.equal(p30.trackedCount, 5);
+    assert.ok(p30.weeks.length >= 5);
+    assert.equal(p30.weeks[p30.weeks.length - 1].trackedCount, 0);
+    assert.equal(p30.weeks[p30.weeks.length - 1].avgKcal, 0);
+
+    // Empty period, DEFAULT_PROFILE fallback, invalid numDays, invalid endDay
+    const emptyDefault = summarizePeriod([], [], [], '2027-01-02', 0);
+    assert.equal(emptyDefault.totalDays, 7);
+    assert.equal(emptyDefault.trackedCount, 0);
+    assert.equal(emptyDefault.avgKcal, 0);
+    assert.equal(emptyDefault.avgProtein, 0);
+    assert.equal(emptyDefault.proteinHitRate, 0);
+    assert.equal(emptyDefault.days[0].profileId, DEFAULT_PROFILE.id);
+
+    // Profile with missing numeric targets falls back cleanly to DEFAULT_PROFILE fields
+    const sparse = summarizePeriod(
+      [{ id: 'sp1', day: '2027-01-02', slot: 'lunch', kcal: 1000, protein: 50, carbs: 100, fat: 30, deleted_at: null }],
+      [],
+      [{ name: 'Sparse' }],
+      '2027-01-02',
+      1,
+    );
+    assert.equal(sparse.days[0].targetKcal, DEFAULT_PROFILE.kcal);
+    assert.equal(sparse.days[0].profileId, DEFAULT_PROFILE.id);
+
+    // Invalid endDay returns safe empty summary
+    const bad = summarizePeriod(entries, dayMeta, profiles, 'not-a-date', 7);
+    assert.equal(bad.totalDays, 0);
+    assert.equal(bad.trackedCount, 0);
+    assert.deepEqual(bad.days, []);
+    assert.deepEqual(bad.weeks, []);
+
+    // Null/non-array defensive arguments
+    const nul = summarizePeriod(null, null, null, '2027-01-02', 2);
+    assert.equal(nul.totalDays, 2);
+    assert.equal(nul.trackedCount, 0);
   });
 });
 

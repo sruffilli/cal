@@ -900,6 +900,107 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     assert.ok(/Fat|Protein|Carbs|Energy/i.test(enLabelText), `expected EN EU label form text, got: ${enLabelText}`);
     await click(session, '[data-testid="sheet-close-btn"]');
 
+    // 10. Progress drawer (7d / 30d balance, SVG bars, weekly rollup, jump-to-day, history.back())
+    const todayLocal = await evaluate(
+      session,
+      `const d = new Date();
+       return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');`
+    );
+    const shiftLocal = (dayStr, delta) => {
+      const [y, m, d] = dayStr.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d + delta));
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    };
+    const nowSync = Date.now() + 10000;
+    const d0 = todayLocal;
+    const d1 = shiftLocal(todayLocal, -1);
+    const d2 = shiftLocal(todayLocal, -2);
+    const d10 = shiftLocal(todayLocal, -10);
+    const seedRes = await fetch(`${server.url}api/sync`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        profiles: [
+          { id: 'prof:rest', name: 'Rest', kcal: 2000, protein: 130, carbs: 210, fat: 70, sort_order: 0, updated_at: nowSync, deleted_at: null },
+          { id: 'prof:train', name: 'Training', kcal: 2400, protein: 140, carbs: 290, fat: 75, sort_order: 1, updated_at: nowSync, deleted_at: null },
+        ],
+        day_meta: [
+          { day: d0, profile_id: 'prof:rest', updated_at: nowSync },
+          { day: d1, profile_id: 'prof:train', updated_at: nowSync },
+          { day: d10, profile_id: 'prof:train', updated_at: nowSync },
+        ],
+        entries: [
+          { id: 'ent:p-d1', day: d1, slot: 'lunch', food_id: null, name: 'Chicken Bowl', grams: 400, unit_label: null, kcal: 2200, carbs: 250, protein: 150, fat: 65, sat_fat: 14, salt: 3.2, tags: [], template_id: null, updated_at: nowSync, deleted_at: null },
+          { id: 'ent:p-d2', day: d2, slot: 'dinner', food_id: null, name: 'Pasta Plate', grams: 350, unit_label: null, kcal: 1900, carbs: 210, protein: 120, fat: 60, sat_fat: 12, salt: 2.8, tags: [], template_id: null, updated_at: nowSync, deleted_at: null },
+          { id: 'ent:p-d10', day: d10, slot: 'lunch', food_id: null, name: 'Rice Bowl', grams: 450, unit_label: null, kcal: 2500, carbs: 300, protein: 145, fat: 72, sat_fat: 15, salt: 3.5, tags: [], template_id: null, updated_at: nowSync, deleted_at: null },
+        ],
+      }),
+    });
+    assert.equal(seedRes.status, 200, `sync seed failed: ${seedRes.status}`);
+    await session.send('Page.navigate', { url: server.url });
+    await waitFor(session, `document.querySelector('[data-testid="open-progress"]')`, { label: 'app reloaded with seeded progress data' });
+    await waitFor(
+      session,
+      `document.querySelector('[data-testid="profile-select"]')?.textContent?.includes('Training')`,
+      { label: 'Training profile synced into app state' }
+    );
+
+    // Check header chart button hit target is >=44px
+    const smallOggiWithProgress = await getSmallTargets(session, '.app-shell');
+    assert.deepEqual(smallOggiWithProgress, [], `found <44px targets on Oggi: ${JSON.stringify(smallOggiWithProgress)}`);
+
+    // Open Progress drawer
+    await click(session, '[data-testid="open-progress"]');
+    await waitFor(session, `document.querySelector('[data-testid="progress-drawer"]')`, { label: 'progress drawer opened' });
+    await waitFor(session, `document.querySelector('[data-testid="progress-balance-card"]')`, { label: 'progress balance card rendered' });
+
+    const smallProgress7 = await getSmallTargets(session, '[data-testid="progress-drawer"]');
+    assert.deepEqual(smallProgress7, [], `found <44px targets in Progress 7d: ${JSON.stringify(smallProgress7)}`);
+
+    const barCount7 = await evaluate(session, `return document.querySelectorAll('[data-testid^="chart-bar-"]').length;`);
+    assert.equal(barCount7, 7, `expected 7 bars in 7d mode, got ${barCount7}`);
+
+    // Tap metric toggle -> Protein
+    await click(session, '[data-testid="metric-protein"]');
+    await waitFor(session, `document.querySelector('[data-testid="metric-protein"]').getAttribute('aria-checked') === 'true'`);
+
+    // Tap bar for d1 -> detail banner + Open -> jumps Oggi to d1
+    // (SVG <g> elements don't implement HTMLElement.prototype.click(), so dispatch MouseEvent)
+    await evaluate(
+      session,
+      `const bar = document.querySelector('[data-testid="chart-bar-${d1}"]');
+       if (!bar) throw new Error('chart-bar-${d1} not found');
+       bar.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+       return true;`
+    );
+    await waitFor(session, `document.querySelector('[data-testid="progress-detail-banner"]')`);
+    const bannerText = await evaluate(session, `return document.querySelector('[data-testid="progress-detail-banner"]')?.textContent || '';`);
+    assert.ok(bannerText.includes('Training'), `expected Training profile in banner, got: ${bannerText}`);
+    await click(session, '[data-testid="progress-open-day"]');
+    await waitFor(session, `!document.querySelector('[data-testid="progress-drawer"]')`, { label: 'progress closed after jumping to day' });
+    const jumpedDateLabel = await evaluate(session, `return document.querySelector('.date-label')?.textContent || '';`);
+    assert.equal(jumpedDateLabel.trim(), 'Yesterday', `expected Oggi to jump to Yesterday (${d1}), got: ${jumpedDateLabel}`);
+
+    // Reopen Progress (now anchored at Yesterday), switch to 30d, verify 30 bars & weekly rollup
+    await click(session, '[data-testid="open-progress"]');
+    await waitFor(session, `document.querySelector('[data-testid="progress-drawer"]')`);
+    await click(session, '[data-testid="period-30"]');
+    await waitFor(session, `document.querySelector('[data-testid="progress-weeks-list"]')`);
+    const barCount30 = await evaluate(session, `return document.querySelectorAll('[data-testid^="chart-bar-"]').length;`);
+    assert.equal(barCount30, 30, `expected 30 bars in 30d mode, got ${barCount30}`);
+    const smallProgress30 = await getSmallTargets(session, '[data-testid="progress-drawer"]');
+    assert.deepEqual(smallProgress30, [], `found <44px targets in Progress 30d: ${JSON.stringify(smallProgress30)}`);
+
+    // Expand first week row containing d10 and verify day row appears
+    const weekBtnCount = await evaluate(session, `return document.querySelectorAll('[data-testid^="progress-week-"]').length;`);
+    assert.ok(weekBtnCount >= 4, `expected >=4 weekly rollup rows in 30d mode, got ${weekBtnCount}`);
+    await click(session, '[data-testid^="progress-week-"]');
+    await waitFor(session, `document.querySelectorAll('.progress-week-days .progress-day-row').length > 0`);
+
+    // Android Back (history.back()) closes Progress cleanly
+    await evaluate(session, `window.history.back(); return true;`);
+    await waitFor(session, `!document.querySelector('[data-testid="progress-drawer"]')`, { label: 'history.back() closed Progress drawer' });
+
     assert.equal(pageErrors.length, 0, `unexpected page errors: ${pageErrors.join(' | ')}`);
     assert.equal(consoleErrors.length, 0, `unexpected console errors: ${consoleErrors.join(' | ')}`);
   } finally {

@@ -4,6 +4,7 @@ A lean, local-first calorie and macro tracking PWA built with zero npm runtime d
 
 - Offline-first Preact/htm PWA with IndexedDB storage and last-write-wins sync
 - Bilingual UI (`en` + `it`, switchable live in `Settings → Appearance`) with 233 matched generic staple foods per locale (`data/base-foods-en.json` & `data/base-foods-it.json`, derived from ANSES CIQUAL 2025 & USDA FDC)
+- Lean `Progress` drawer (`7d` / `30d` calorie balance, protein hit rate, weekly rollups, and pure inline SVG bar charts) opened from the header — zero bottom tab bar, zero external chart libraries
 - Barcode scanning + cached Open Food Facts proxy (`GET /api/off/barcode/:ean`, explicit locale-aware `POST /api/off/search`)
 - Configurable daily target profiles, custom foods, meal templates, display preferences, and daily-cap tags via `ProfileExport` JSON
 - Authenticated Agent API (`/api/agent/*`) with revocable Bearer API keys (`Settings → API keys`) and a zero-dep CLI (`scripts/cal-cli.mjs`)
