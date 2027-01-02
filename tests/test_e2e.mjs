@@ -815,6 +815,18 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     );
     await click(session, '[data-testid="settings-close-btn"]');
 
+    // Expand breakfast if collapsed so the logged legacy entry ('Latte Legacy') is visible regardless of clock-hour default slot
+    await evaluate(
+      session,
+      `const t = document.querySelector('[data-testid="slot-toggle-breakfast"]');
+       if (t && t.getAttribute('aria-expanded') !== 'true') t.click();`
+    );
+    await waitFor(
+      session,
+      `document.querySelector('[data-testid="slot-breakfast"]')?.textContent.includes('Latte Legacy')`,
+      { label: 'Latte Legacy visible in expanded slot-breakfast (IT)' }
+    );
+
     // Verify Italian slots, HUD, and legacy colazione entry rendered under canonical slot-breakfast
     const itSnapshot = await evaluate(
       session,
@@ -830,7 +842,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     assert.equal(itSnapshot.lang, 'it');
     assert.ok(itSnapshot.hudText.includes('Proteine') || itSnapshot.hudText.includes('Calorie'), `expected IT HUD, got: ${itSnapshot.hudText}`);
     assert.ok(itSnapshot.breakfastText.includes('Colazione'), `expected IT Breakfast label, got: ${itSnapshot.breakfastText}`);
-    assert.ok(itSnapshot.breakfastText.includes('LegacyColazione'), `expected legacy colazione entry in slot-breakfast, got: ${itSnapshot.breakfastText}`);
+    assert.ok(itSnapshot.breakfastText.includes('Latte Legacy'), `expected legacy colazione entry in slot-breakfast, got: ${itSnapshot.breakfastText}`);
     assert.ok(itSnapshot.lunchText.includes('Pranzo'), `expected IT Lunch label, got: ${itSnapshot.lunchText}`);
     assert.ok(itSnapshot.dinnerText.includes('Cena'), `expected IT Dinner label, got: ${itSnapshot.dinnerText}`);
     assert.ok(itSnapshot.snacksText.includes('Spuntini'), `expected IT Snacks label, got: ${itSnapshot.snacksText}`);
@@ -865,6 +877,18 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     );
     await click(session, '[data-testid="settings-close-btn"]');
 
+    // Ensure breakfast is expanded so the logged legacy entry ('Latte Legacy') is visible regardless of clock-hour default slot
+    await evaluate(
+      session,
+      `const t = document.querySelector('[data-testid="slot-toggle-breakfast"]');
+       if (t && t.getAttribute('aria-expanded') !== 'true') t.click();`
+    );
+    await waitFor(
+      session,
+      `document.querySelector('[data-testid="slot-breakfast"]')?.textContent.includes('Latte Legacy')`,
+      { label: 'Latte Legacy visible in expanded slot-breakfast (EN)' }
+    );
+
     // Verify EN slots, HUD, legacy entry still under canonical slot-breakfast, cooked guardrail, and EU label form
     const enSnapshot = await evaluate(
       session,
@@ -880,7 +904,7 @@ test('Cal PWA end-to-end flows in headless Chrome', { skip: !CHROME }, async () 
     assert.equal(enSnapshot.lang, 'en');
     assert.ok(enSnapshot.hudText.includes('Protein') || enSnapshot.hudText.includes('Calories'), `expected EN HUD, got: ${enSnapshot.hudText}`);
     assert.ok(enSnapshot.breakfastText.includes('Breakfast'), `expected EN Breakfast label, got: ${enSnapshot.breakfastText}`);
-    assert.ok(enSnapshot.breakfastText.includes('LegacyColazione'), `expected legacy colazione entry in slot-breakfast (EN), got: ${enSnapshot.breakfastText}`);
+    assert.ok(enSnapshot.breakfastText.includes('Latte Legacy'), `expected legacy colazione entry in slot-breakfast (EN), got: ${enSnapshot.breakfastText}`);
     assert.ok(enSnapshot.lunchText.includes('Lunch'), `expected EN Lunch label, got: ${enSnapshot.lunchText}`);
     assert.ok(enSnapshot.dinnerText.includes('Dinner'), `expected EN Dinner label, got: ${enSnapshot.dinnerText}`);
     assert.ok(enSnapshot.snacksText.includes('Snacks'), `expected EN Snacks label, got: ${enSnapshot.snacksText}`);
